@@ -540,10 +540,127 @@ function rerenderCurrentNotification() {
     var card = getApprovalCardEl();
     if (!card) return;
 
-    var chatNotifications = currentApprovalNotification;
+    _renderApprovalCard(card, currentApprovalNotification);
+}
+
+
+// ---- Approval popup (Option D): split buttons, "…with message" compose, per-row notes ----
+// State survives re-renders. compose: {chatId, scope:'single'|'bulk', idx, action, text};
+// notes: {'chatId:idx': text} (key present = note input open); menu: {chatId, scope, action}.
+var _approvalUi = { compose: null, notes: {}, menu: null };
+
+function _approvalNoteKey(chatId, idx) { return chatId + ':' + idx; }
+function _approvalHas(obj, k) { return Object.prototype.hasOwnProperty.call(obj, k); }
+
+// Reconcile UI state with the card about to render (single <-> grouped transitions).
+function _approvalReconcile(chatId, list) {
+    var ui = _approvalUi;
+    var idxs = list.map(function(n) { return n.approvalIndex; });
+    var c = ui.compose;
+    if (c && c.chatId !== chatId) { ui.compose = c = null; }
+    if (c) {
+        if (list.length > 1 && c.scope === 'single') {
+            if (idxs.indexOf(c.idx) !== -1 && c.text) ui.notes[_approvalNoteKey(chatId, c.idx)] = c.text;
+            ui.compose = null;
+        } else if (list.length === 1 && c.scope === 'bulk') {
+            ui.compose = { chatId: chatId, scope: 'single', idx: idxs[0], action: c.action, text: c.text || '' };
+        } else if (c.scope === 'single' && idxs.indexOf(c.idx) === -1) {
+            ui.compose = null;
+        }
+    }
+    if (list.length === 1) {
+        var k = _approvalNoteKey(chatId, idxs[0]);
+        if (_approvalHas(ui.notes, k)) {
+            var note = String(ui.notes[k] || '');
+            delete ui.notes[k];
+            if (note.trim()) {
+                if (ui.compose) ui.compose.text = note + (ui.compose.text ? '\n' + ui.compose.text : '');
+                else ui.compose = { chatId: chatId, scope: 'single', idx: idxs[0], action: 'allow', text: note };
+            }
+        }
+    }
+    var m = ui.menu;
+    if (m && (m.chatId !== chatId || (m.scope === 'single') !== (list.length === 1) || ui.compose)) ui.menu = null;
+}
+
+function _approvalSplit(scope, action, mainHtml, open) {
+    var menuHtml = '';
+    if (open) {
+        // Built lazily: menu items only exist in the DOM while the menu is open.
+        var defs = action === 'allow' ? [['compose', 'allow', t('Allow with message…')], ['auto', 'auto', t('Always allow')]]
+            : action === 'session' ? [['compose', 'session', t('This Chat with message…')]]
+            : [['compose', 'deny', t('Deny with reason…')], ['stop', 'deny', t('Deny & stop task')]];
+        menuHtml = '<div class="approval-split-menu" role="menu">' + defs.map(function(d) {
+            return '<button type="button" class="approval-menu-item ' + d[1] + '" role="menuitem" data-approval-menu-item="' + d[0] + '" data-approval-scope="' + scope + '" data-approval-action="' + action + '">' + escapeHtml(d[2]) + '</button>';
+        }).join('') + '</div>';
+    }
+    return '<div class="approval-split' + (open ? ' open' : '') + '">' + mainHtml +
+        '<button type="button" class="tool-approval-btn ' + action + ' approval-split-caret" data-approval-caret="' + action + '" data-approval-scope="' + scope + '" aria-haspopup="menu" aria-expanded="' + (open ? 'true' : 'false') + '" aria-label="' + escapeHtml(t('More options')) + '" title="' + escapeHtml(t('More options')) + '">▾</button>' +
+        menuHtml + '</div>';
+}
+
+function _approvalComposeHtml(c) {
+    var ph = c.action === 'deny' ? t('Reason for denying…') : t('Message to the agent…');
+    return '<div class="approval-compose' + (c.scope === 'bulk' ? ' approval-compose-bulk' : '') + '">' +
+        '<textarea class="approval-compose-input" data-approval-compose="1" rows="2" placeholder="' + escapeHtml(ph) + '" aria-label="' + escapeHtml(ph) + '">' + escapeHtml(c.text || '') + '</textarea>' +
+        '<div class="approval-compose-hint">' + escapeHtml(t('Enter to send, Shift+Enter for a new line, Esc to cancel')) + '</div>' +
+        '</div>';
+}
+
+function _approvalComposeBar(c) {
+    var label = c.action === 'deny' ? t('Send & deny') : c.action === 'session' ? t('Send & allow for this chat') : t('Send & allow');
+    var icon = c.action === 'deny' ? UI_ICONS.close : c.action === 'session' ? UI_ICONS.clock : UI_ICONS.check;
+    return '<button type="button" class="tool-approval-btn" data-approval-compose-cancel="1">' + escapeHtml(t('Cancel')) + '</button>' +
+        '<button type="button" class="tool-approval-btn ' + c.action + '" data-approval-compose-send="1">' + icon + escapeHtml(label) + '</button>';
+}
+
+function _approvalSaveFocus(card) {
+    var el = document.activeElement;
+    if (!el || !card.contains(el) || !el.hasAttribute) return null;
+    var f = { s: null, e: null, idx: null, kind: null };
+    if (el.hasAttribute('data-approval-compose')) { f.kind = 'compose'; f.idx = _approvalUi.compose ? _approvalUi.compose.idx : null; }
+    else if (el.hasAttribute('data-approval-note')) { f.kind = 'note'; f.idx = el.getAttribute('data-approval-note'); }
+    else return null;
+    try { f.s = el.selectionStart; f.e = el.selectionEnd; } catch (_) {}
+    return f;
+}
+
+function _approvalRestoreFocus(card, f) {
+    if (!f) return;
+    var noteSel = f.idx != null ? '[data-approval-note="' + f.idx + '"]' : null;
+    var el = f.kind === 'compose' ? (card.querySelector('[data-approval-compose]') || (noteSel && card.querySelector(noteSel)))
+        : ((noteSel && card.querySelector(noteSel)) || card.querySelector('[data-approval-compose]'));
+    if (!el) return;
+    try { el.focus(); } catch (_) {}
+    try {
+        var n = el.value.length;
+        el.setSelectionRange(f.s != null ? Math.min(f.s, n) : n, f.e != null ? Math.min(f.e, n) : n);
+    } catch (_) {}
+}
+
+// Shared renderer for rerenderCurrentNotification / showNextApprovalNotification.
+function _renderApprovalCard(card, list, opts) {
+    var chatNotifications = list;
     var chatId = chatNotifications[0].chatId;
     var firstNotification = chatNotifications[0];
     var isCurrentChat = chatId === currentChatId;
+    var cjs = escapeJsString(chatId);
+
+    _approvalReconcile(chatId, chatNotifications);
+    var ui = _approvalUi;
+    var compose = ui.compose;
+    var menu = ui.menu;
+    var menuOpen = false;
+    var focusState = _approvalSaveFocus(card);
+    var wasExpanded = !!(opts && opts.keepExpanded && card.classList && card.classList.contains('notification-expanded'));
+    // UI-state re-renders rebuild innerHTML; remember each Parameters panel's
+    // open / data-auto-opened state so menus, compose, notes and Esc don't collapse it.
+    var paramsState = null;
+    if (opts && opts.keepExpanded && card.querySelectorAll) {
+        paramsState = Array.prototype.map.call(card.querySelectorAll('.notification-params'), function(d) {
+            return { open: !!d.open, auto: d.hasAttribute('data-auto-opened') };
+        });
+    }
 
     // Count remaining notifications from OTHER chats
     var otherChatsCount = approvalNotificationQueue.length;
@@ -551,13 +668,15 @@ function rerenderCurrentNotification() {
 
     var bodyHtml = '';
     var actionsHtml = '';
+    var composeHtml = '';
+    var goToChatHtml = isCurrentChat ? '' : '<button class="tool-approval-btn" onclick="goToApprovalChat(\'' + escapeJsString(chatId) + '\')">' + UI_ICONS.chat + t('Go to chat') + '</button>';
 
     if (chatNotifications.length === 1) {
         // Single notification: show full buttons with expandable params
         var notification = chatNotifications[0];
         var contextLabels = getToolContextLabels(notification.args);
         var statusLine = notification.statusMessage
-            ? '<div class="notification-status">' + escapeHtml(notification.statusMessage) + '</div>'
+            ? '<div class="notification-status">' + _approvalLinkifyText(notification.statusMessage) + '</div>'
             : '';
 
         var paramsHtml = '';
@@ -565,7 +684,7 @@ function rerenderCurrentNotification() {
             var argsStr = typeof notification.args === 'string' ? notification.args : JSON.stringify(notification.args, null, 2);
             paramsHtml = '<details class="notification-params">' +
                 '<summary class="notification-params-toggle">' + UI_ICONS.code + ' ' + t('Parameters') + '</summary>' +
-                '<div class="notification-params-content"><pre>' + formatJsonPretty(argsStr) + '</pre></div>' +
+                '<div class="notification-params-content"><pre>' + linkifyApprovalParamsHtml(formatJsonPretty(argsStr)) + '</pre></div>' +
                 '</details>';
         }
 
@@ -574,11 +693,17 @@ function rerenderCurrentNotification() {
             statusLine +
             paramsHtml;
 
-        actionsHtml =
-            '<button class="tool-approval-btn allow" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + t('Allow') + '</button>' +
-            '<button class="tool-approval-btn session" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + t('This Chat') + '</button>' +
-            '<button class="tool-approval-btn deny" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + t('Deny') + '</button>' +
-            (isCurrentChat ? '' : '<button class="tool-approval-btn" onclick="goToApprovalChat(\'' + escapeJsString(chatId) + '\')">' + UI_ICONS.chat + t('Go to chat') + '</button>');
+        if (compose && compose.scope === 'single') {
+            composeHtml = _approvalComposeHtml(compose);
+            actionsHtml = _approvalComposeBar(compose) + goToChatHtml;
+        } else {
+            var mOpen = function(a) { var o = !!(menu && menu.scope === 'single' && menu.action === a); if (o) menuOpen = true; return o; };
+            actionsHtml =
+                _approvalSplit('single', 'allow', '<button class="tool-approval-btn allow" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + t('Allow') + '</button>', mOpen('allow')) +
+                _approvalSplit('single', 'session', '<button class="tool-approval-btn session" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + t('This Chat') + '</button>', mOpen('session')) +
+                _approvalSplit('single', 'deny', '<button class="tool-approval-btn deny" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + t('Deny') + '</button>', mOpen('deny')) +
+                goToChatHtml;
+        }
     } else {
         // Multiple notifications: show grouped format with expandable params for each
         var toolsHtml = '';
@@ -586,49 +711,59 @@ function rerenderCurrentNotification() {
         for (var j = 0; j < chatNotifications.length; j++) {
             var notif = chatNotifications[j];
             approvalIndices.push(notif.approvalIndex);
-            var statusLine = notif.statusMessage
-                ? '<div class="notification-tool-status">' + escapeHtml(notif.statusMessage) + '</div>'
+            var rowStatus = notif.statusMessage
+                ? '<div class="notification-tool-status">' + _approvalLinkifyText(notif.statusMessage) + '</div>'
                 : '';
 
-            var paramsHtml = '';
+            var rowParams = '';
             if (notif.args) {
-                var argsStr = typeof notif.args === 'string' ? notif.args : JSON.stringify(notif.args, null, 2);
-                paramsHtml = '<details class="notification-params notification-params-compact">' +
+                var rowArgs = typeof notif.args === 'string' ? notif.args : JSON.stringify(notif.args, null, 2);
+                rowParams = '<details class="notification-params notification-params-compact">' +
                     '<summary class="notification-params-toggle">' + UI_ICONS.code + '</summary>' +
-                    '<div class="notification-params-content"><pre>' + formatJsonPretty(argsStr) + '</pre></div>' +
+                    '<div class="notification-params-content"><pre>' + linkifyApprovalParamsHtml(formatJsonPretty(rowArgs)) + '</pre></div>' +
                     '</details>';
             }
 
+            var noteKey = _approvalNoteKey(chatId, notif.approvalIndex);
+            var hasNote = _approvalHas(ui.notes, noteKey);
             toolsHtml +=
-                '<div class="notification-tool-item">' +
+                '<div class="notification-tool-item' + (hasNote ? ' has-note' : '') + '">' +
                     '<div class="notification-tool-info">' +
                         getToolContextLabels(notif.args) + '<strong>' + escapeHtml(t(notif.toolName)) + '</strong>' +
-                        statusLine +
+                        rowStatus +
                     '</div>' +
                     '<div class="notification-tool-actions">' +
-                        paramsHtml +
+                        rowParams +
+                        '<button type="button" class="tool-approval-btn approval-note-toggle' + (hasNote ? ' active' : '') + '" data-approval-note-toggle="' + notif.approvalIndex + '" aria-pressed="' + (hasNote ? 'true' : 'false') + '" aria-label="' + escapeHtml(t('Add a note')) + '" title="' + escapeHtml(t('Add a note')) + '">✎</button>' +
                         '<button class="tool-approval-btn allow" onclick="approveFromNotification(' + notif.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + '</button>' +
                         '<button class="tool-approval-btn session" onclick="approveFromNotification(' + notif.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + '</button>' +
                         '<button class="tool-approval-btn deny" onclick="approveFromNotification(' + notif.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + '</button>' +
                     '</div>' +
+                    (hasNote ? '<input type="text" class="approval-note-input" data-approval-note="' + notif.approvalIndex + '" value="' + escapeHtml(ui.notes[noteKey] || '') + '" placeholder="' + escapeHtml(t('Note for this call…')) + '" aria-label="' + escapeHtml(t('Note for this call…')) + '">' : '') +
                 '</div>';
         }
 
         var indicesJson = JSON.stringify(approvalIndices).replace(/"/g, '&quot;');
-        var bulkActionsHtml =
-            '<div class="notification-bulk-actions">' +
-                '<button class="tool-approval-btn allow" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + t('Allow All ({count})', { count: chatNotifications.length }) + '</button>' +
-                '<button class="tool-approval-btn session" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow all for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + t('All This Chat') + '</button>' +
-                '<button class="tool-approval-btn deny" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + t('Deny All') + '</button>' +
-            '</div>';
+        var bulkActionsHtml;
+        if (compose && compose.scope === 'bulk') {
+            bulkActionsHtml = _approvalComposeHtml(compose) +
+                '<div class="notification-bulk-actions">' + _approvalComposeBar(compose) + '</div>';
+        } else {
+            var bOpen = function(a) { var o = !!(menu && menu.scope === 'bulk' && menu.action === a); if (o) menuOpen = true; return o; };
+            bulkActionsHtml =
+                '<div class="notification-bulk-actions">' +
+                    _approvalSplit('bulk', 'allow', '<button class="tool-approval-btn allow" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + t('Allow All ({count})', { count: chatNotifications.length }) + '</button>', bOpen('allow')) +
+                    _approvalSplit('bulk', 'session', '<button class="tool-approval-btn session" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow all for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + t('All This Chat') + '</button>', bOpen('session')) +
+                    _approvalSplit('bulk', 'deny', '<button class="tool-approval-btn deny" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + t('Deny All') + '</button>', bOpen('deny')) +
+                '</div>';
+        }
 
         bodyHtml =
             (isCurrentChat ? '<span class="notification-message">' + t('The agent wants to run:') + '</span>' : '<span class="notification-message">' + t('{chat} wants to run:', { chat: '<strong>' + escapeHtml(firstNotification.chatTitle === 'New Chat' ? t('New Chat') : firstNotification.chatTitle) + '</strong>' }) + '</span>') +
             '<div class="notification-tools-list">' + toolsHtml + '</div>' +
             bulkActionsHtml;
 
-        actionsHtml =
-            (isCurrentChat ? '' : '<button class="tool-approval-btn" onclick="goToApprovalChat(\'' + escapeJsString(chatId) + '\')">' + UI_ICONS.chat + t('Go to chat') + '</button>');
+        actionsHtml = goToChatHtml;
     }
 
     var expandBtn = '<button class="notification-expand" onclick="toggleNotificationExpand()" title="' + escapeHtml(t('Expand')) + '">' + UI_ICONS.expand + '</button>';
@@ -641,11 +776,262 @@ function rerenderCurrentNotification() {
             '<button class="notification-close" onclick="dismissApprovalNotification()" aria-label="' + escapeHtml(t('Dismiss')) + '">' + UI_ICONS.close + '</button>' +
         '</div>' +
         '<div class="notification-body">' + bodyHtml + '</div>' +
+        composeHtml +
         (actionsHtml ? '<div class="notification-actions">' + actionsHtml + '</div>' : '');
-    // Match the show path (showNextApprovalNotification) — also drops any
-    // notification-expanded state from a previous card.
-    card.className = 'approval-card show';
+    // A fresh card drops any notification-expanded state from a previous card;
+    // UI-state re-renders (menus, compose, notes) keep it.
+    card.className = 'approval-card show' + (wasExpanded ? ' notification-expanded' : '') + (menuOpen ? ' approval-menu-open' : '');
+    if (paramsState && paramsState.length) {
+        var newParams = card.querySelectorAll('.notification-params');
+        // Only re-apply onto the same card shape (same panel count).
+        if (newParams.length === paramsState.length) {
+            for (var pi = 0; pi < newParams.length; pi++) {
+                if (paramsState[pi].open) newParams[pi].open = true;
+                if (paramsState[pi].auto) newParams[pi].setAttribute('data-auto-opened', '1');
+            }
+        }
+    }
+    _approvalRestoreFocus(card, focusState);
 }
+
+function _approvalCtx() {
+    var list = Array.isArray(currentApprovalNotification) ? currentApprovalNotification : [];
+    if (!list.length) return null;
+    return { chatId: list[0].chatId, list: list, indices: list.map(function(n) { return n.approvalIndex; }) };
+}
+
+function _approvalRerenderUi() {
+    var card = getApprovalCardEl();
+    if (!card || !_approvalCtx()) return;
+    _renderApprovalCard(card, currentApprovalNotification, { keepExpanded: true });
+}
+
+function _approvalFocusField(sel) {
+    var card = getApprovalCardEl();
+    var el = card && card.querySelector(sel);
+    if (!el) return;
+    try { el.focus(); } catch (_) {}
+    try { var n = (el.value || '').length; el.setSelectionRange(n, n); } catch (_) {}
+}
+
+function _approvalSendCompose() {
+    var ctx = _approvalCtx();
+    var c = _approvalUi.compose;
+    if (!ctx || !c || c.chatId !== ctx.chatId) return;
+    var text = String(c.text || '').trim();
+    _approvalUi.compose = null;
+    _approvalUi.menu = null;
+    var extra = text ? { userMessage: text } : null;
+    // Bulk: extra undefined (no text) still collects open row notes.
+    if (c.scope === 'bulk') return approveAllFromNotification(ctx.indices, ctx.chatId, c.action, extra || undefined);
+    return approveFromNotification(c.idx, ctx.chatId, c.action, extra);
+}
+
+// ---- Clickable URLs (+ copy icon) inside the approval-card parameter preview ----
+// Only http(s) is ever linkified; quotes/brackets/whitespace end a URL so a
+// JSON-stringified "https://x" is detected without its quotes, and trailing
+// sentence punctuation is stripped.
+var _APPROVAL_URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+var _approvalParamCopied = { url: null, until: 0 };
+function _approvalCleanUrl(raw) {
+    var url = String(raw || '').replace(/[),.;:!?'"\]}>]+$/, '');
+    // Keep a closing paren that balances one inside the URL (e.g. wiki links).
+    var tail = String(raw || '').slice(url.length);
+    if (tail.charAt(0) === ')' && (url.split('(').length - 1) > (url.split(')').length - 1)) url += ')';
+    try {
+        var u = new URL(url);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    } catch (e) { return null; }
+    return url;
+}
+// Plain text -> escaped HTML with http(s) URLs as anchor + copy button.
+// Also used for the card's description box (notification.statusMessage).
+function _approvalLinkifyText(text) {
+    var s = String(text == null ? '' : text);
+    var out = '', last = 0, m;
+    _APPROVAL_URL_RE.lastIndex = 0;
+    while ((m = _APPROVAL_URL_RE.exec(s)) !== null) {
+        var url = _approvalCleanUrl(m[0]);
+        if (!url) continue;
+        out += escapeHtml(s.slice(last, m.index)) + _approvalLinkHtml(url);
+        last = m.index + url.length;
+        _APPROVAL_URL_RE.lastIndex = last;
+    }
+    return out + escapeHtml(s.slice(last));
+}
+function _approvalLinkHtml(url) {
+    var e = escapeHtml(url);
+    var copied = _approvalParamCopied.url === url && Date.now() < _approvalParamCopied.until;
+    var label = escapeHtml(t(copied ? 'Copied' : 'Copy'));
+    return '<a class="approval-param-link" href="' + e + '" target="_blank" rel="noopener noreferrer" data-approval-link="1">' + e + '</a>' +
+        '<button type="button" class="approval-param-copy' + (copied ? ' copied' : '') + '" data-approval-copy="' + e + '" title="' + label + '" aria-label="' + label + '">' +
+        (copied ? UI_ICONS.check : UI_ICONS.copy) + '</button>';
+}
+function _approvalDecodeEntities(s) {
+    return s.replace(/&(amp|lt|gt|quot|#39|#039|#x27);/g, function(_, n) {
+        return n === 'amp' ? '&' : n === 'lt' ? '<' : n === 'gt' ? '>' : n === 'quot' ? '"' : "'";
+    });
+}
+// Linkify the text nodes of already-escaped params HTML (formatJsonPretty output);
+// tags are left untouched, text is decoded, linkified and re-escaped.
+function linkifyApprovalParamsHtml(html) {
+    if (html == null) return '';
+    // Text inside a hidden .json-collapsed preview is truncated at 77 chars + '...'
+    // (formatJsonValue), so a link there would point at a cut-off URL: skip it.
+    var skipDepth = 0;
+    return String(html).split(/(<[^>]*>)/).map(function(part) {
+        if (!part) return part;
+        if (part.charAt(0) === '<') {
+            if (skipDepth > 0) {
+                if (/^<span\b/i.test(part)) skipDepth++;
+                else if (/^<\/span\s*>/i.test(part)) skipDepth--;
+            } else if (/^<span\b[^>]*\bclass="[^"]*\bjson-collapsed\b/i.test(part)) skipDepth = 1;
+            return part;
+        }
+        if (skipDepth > 0 || !/https?:\/\//i.test(part)) return part;
+        return _approvalLinkifyText(_approvalDecodeEntities(part));
+    }).join('');
+}
+function _approvalCopyUrl(btn, url) {
+    var done = function(ok) {
+        if (!ok) { if (typeof showSnackbar === 'function') showSnackbar(t('Copy failed'), 'error'); return; }
+        _approvalParamCopied = { url: url, until: Date.now() + 1500 };
+        var l = t('Copied');
+        btn.classList.add('copied'); btn.innerHTML = UI_ICONS.check;
+        btn.setAttribute('title', l); btn.setAttribute('aria-label', l);
+        // The click also closed an open ▾ menu (re-render): paint the new button.
+        if (btn.isConnected === false) _approvalRerenderUi();
+        setTimeout(function() {
+            if (_approvalParamCopied.url === url) _approvalParamCopied = { url: null, until: 0 };
+            var lc = t('Copy');
+            document.querySelectorAll('.approval-param-copy.copied').forEach(function(b) {
+                if (b.getAttribute('data-approval-copy') !== url) return;
+                b.classList.remove('copied'); b.innerHTML = UI_ICONS.copy;
+                b.setAttribute('title', lc); b.setAttribute('aria-label', lc);
+            });
+        }, 1500);
+    };
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(function() { done(true); }, function() { done(false); });
+        else done(false);
+    } catch (e) { done(false); }
+}
+// Handle link/copy clicks inside the card; returns true when consumed (never approves/denies/closes).
+function _approvalHandleParamLinkClick(e, tgt) {
+    var cp = tgt.closest('[data-approval-copy]');
+    if (cp) {
+        e.preventDefault(); e.stopPropagation();
+        _approvalCopyUrl(cp, cp.getAttribute('data-approval-copy'));
+        return true;
+    }
+    if (tgt.closest('[data-approval-link]')) { e.stopPropagation(); return true; } // native target=_blank navigation
+    return false;
+}
+
+document.addEventListener('click', function(e) {
+    var tgt = e.target;
+    if (!tgt || !tgt.closest) return;
+    var ui = _approvalUi;
+    var card = getApprovalCardEl();
+    var inCard = !!(card && card.contains(tgt));
+    if (inCard && _approvalHandleParamLinkClick(e, tgt)) {
+        // A link/copy click is consumed, but still closes an open ▾ menu.
+        if (ui.menu) { ui.menu = null; _approvalRerenderUi(); }
+        return;
+    }
+    if (ui.menu && !tgt.closest('.approval-split')) {
+        ui.menu = null;
+        _approvalRerenderUi();
+        if (!inCard) return;
+    }
+    if (!inCard) return;
+    var ctx = _approvalCtx();
+    if (!ctx) return;
+    var el = tgt.closest('[data-approval-caret]');
+    if (el) {
+        var act = el.getAttribute('data-approval-caret');
+        var scope = el.getAttribute('data-approval-scope');
+        var same = !!(ui.menu && ui.menu.action === act && ui.menu.scope === scope);
+        ui.menu = same ? null : { chatId: ctx.chatId, scope: scope, action: act };
+        _approvalRerenderUi();
+        // Keyboard activation (detail 0) moves focus into the menu; mouse keeps page focus.
+        if (!same && e.detail === 0) _approvalFocusField('.approval-split.open .approval-menu-item');
+        return;
+    }
+    el = tgt.closest('[data-approval-menu-item]');
+    if (el) {
+        var kind = el.getAttribute('data-approval-menu-item');
+        var mAct = el.getAttribute('data-approval-action');
+        var mScope = el.getAttribute('data-approval-scope');
+        ui.menu = null;
+        if (kind === 'compose') {
+            ui.compose = { chatId: ctx.chatId, scope: mScope, idx: mScope === 'single' ? ctx.indices[0] : null, action: mAct, text: '' };
+            _approvalRerenderUi();
+            _approvalFocusField('[data-approval-compose]');
+        } else if (kind === 'auto') {
+            if (mScope === 'bulk') approveAllFromNotification(ctx.indices, ctx.chatId, 'auto');
+            else approveFromNotification(ctx.indices[0], ctx.chatId, 'auto');
+        } else if (kind === 'stop') {
+            if (mScope === 'bulk') approveAllFromNotification(ctx.indices, ctx.chatId, 'deny', { userIntent: 'stop' });
+            else approveFromNotification(ctx.indices[0], ctx.chatId, 'deny', { userIntent: 'stop' });
+        }
+        return;
+    }
+    if (tgt.closest('[data-approval-compose-cancel]')) { ui.compose = null; _approvalRerenderUi(); return; }
+    if (tgt.closest('[data-approval-compose-send]')) { _approvalSendCompose(); return; }
+    el = tgt.closest('[data-approval-note-toggle]');
+    if (el) {
+        var nIdx = el.getAttribute('data-approval-note-toggle');
+        var nKey = _approvalNoteKey(ctx.chatId, nIdx);
+        var wasOpen = _approvalHas(ui.notes, nKey);
+        if (wasOpen) delete ui.notes[nKey]; else ui.notes[nKey] = '';
+        _approvalRerenderUi();
+        if (!wasOpen) _approvalFocusField('[data-approval-note="' + nIdx + '"]');
+    }
+});
+
+document.addEventListener('input', function(e) {
+    var el = e.target;
+    if (!el || !el.hasAttribute) return;
+    if (el.hasAttribute('data-approval-compose')) {
+        if (_approvalUi.compose) _approvalUi.compose.text = el.value;
+    } else if (el.hasAttribute('data-approval-note')) {
+        var ctx = _approvalCtx();
+        if (ctx) _approvalUi.notes[_approvalNoteKey(ctx.chatId, el.getAttribute('data-approval-note'))] = el.value;
+    }
+});
+
+document.addEventListener('keydown', function(e) {
+    var el = e.target;
+    var ui = _approvalUi;
+    var isEl = !!(el && el.hasAttribute);
+    if (isEl && el.hasAttribute('data-approval-compose')) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            if (ui.compose) ui.compose.text = el.value;
+            _approvalSendCompose();
+            return;
+        }
+        if (e.key === 'Escape') {
+            e.preventDefault(); e.stopPropagation();
+            ui.compose = null;
+            _approvalRerenderUi();
+            return;
+        }
+    }
+    if (isEl && el.hasAttribute('data-approval-note') && e.key === 'Escape') {
+        e.preventDefault(); e.stopPropagation();
+        var ctx = _approvalCtx();
+        if (ctx) delete ui.notes[_approvalNoteKey(ctx.chatId, el.getAttribute('data-approval-note'))];
+        _approvalRerenderUi();
+        return;
+    }
+    if (e.key === 'Escape' && ui.menu) {
+        e.preventDefault(); e.stopPropagation();
+        ui.menu = null;
+        _approvalRerenderUi();
+    }
+}, true);
 
 function toggleNotificationExpand() {
     var card = getApprovalCardEl();
@@ -722,104 +1108,7 @@ function showNextApprovalNotification() {
     var card = getApprovalCardEl();
     if (!card) return;
 
-    // Count remaining notifications from OTHER chats
-    var otherChatsCount = approvalNotificationQueue.length;
-    var queueBadge = otherChatsCount > 0 ? '<span class="notification-queue-badge">' + tn(otherChatsCount, '+{count} from other chats', '+{count} from other chats') + '</span>' : '';
-
-    var bodyHtml = '';
-    var actionsHtml = '';
-
-    if (chatNotifications.length === 1) {
-        // Single notification: show full buttons with expandable params
-        var notification = chatNotifications[0];
-        var contextLabels = getToolContextLabels(notification.args);
-        var statusLine = notification.statusMessage
-            ? '<div class="notification-status">' + escapeHtml(notification.statusMessage) + '</div>'
-            : '';
-
-        var paramsHtml = '';
-        if (notification.args) {
-            var argsStr = typeof notification.args === 'string' ? notification.args : JSON.stringify(notification.args, null, 2);
-            paramsHtml = '<details class="notification-params">' +
-                '<summary class="notification-params-toggle">' + UI_ICONS.code + ' ' + t('Parameters') + '</summary>' +
-                '<div class="notification-params-content"><pre>' + formatJsonPretty(argsStr) + '</pre></div>' +
-                '</details>';
-        }
-
-        bodyHtml =
-            contextLabels + (isCurrentChat ? '<span class="notification-message">' + t('The agent wants to run {tool}', { tool: '<strong>' + escapeHtml(t(notification.toolName)) + '</strong>' }) + '</span>' : '<span class="notification-message">' + t('{chat} wants to run {tool}', { chat: '<strong>' + escapeHtml(notification.chatTitle === 'New Chat' ? t('New Chat') : notification.chatTitle) + '</strong>', tool: '<strong>' + escapeHtml(t(notification.toolName)) + '</strong>' }) + '</span>') +
-            statusLine +
-            paramsHtml;
-
-        actionsHtml =
-            '<button class="tool-approval-btn allow" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + t('Allow') + '</button>' +
-            '<button class="tool-approval-btn session" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + t('This Chat') + '</button>' +
-            '<button class="tool-approval-btn deny" onclick="approveFromNotification(' + notification.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + t('Deny') + '</button>' +
-            (isCurrentChat ? '' : '<button class="tool-approval-btn" onclick="goToApprovalChat(\'' + escapeJsString(chatId) + '\')">' + UI_ICONS.chat + t('Go to chat') + '</button>');
-    } else {
-        // Multiple notifications: show grouped format with expandable params for each
-        var toolsHtml = '';
-        var approvalIndices = [];
-        for (var j = 0; j < chatNotifications.length; j++) {
-            var notif = chatNotifications[j];
-            approvalIndices.push(notif.approvalIndex);
-            var statusLine = notif.statusMessage
-                ? '<div class="notification-tool-status">' + escapeHtml(notif.statusMessage) + '</div>'
-                : '';
-
-            var paramsHtml = '';
-            if (notif.args) {
-                var argsStr = typeof notif.args === 'string' ? notif.args : JSON.stringify(notif.args, null, 2);
-                paramsHtml = '<details class="notification-params notification-params-compact">' +
-                    '<summary class="notification-params-toggle">' + UI_ICONS.code + '</summary>' +
-                    '<div class="notification-params-content"><pre>' + formatJsonPretty(argsStr) + '</pre></div>' +
-                    '</details>';
-            }
-
-            toolsHtml +=
-                '<div class="notification-tool-item">' +
-                    '<div class="notification-tool-info">' +
-                        getToolContextLabels(notif.args) + '<strong>' + escapeHtml(t(notif.toolName)) + '</strong>' +
-                        statusLine +
-                    '</div>' +
-                    '<div class="notification-tool-actions">' +
-                        paramsHtml +
-                        '<button class="tool-approval-btn allow" onclick="approveFromNotification(' + notif.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + '</button>' +
-                        '<button class="tool-approval-btn session" onclick="approveFromNotification(' + notif.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + '</button>' +
-                        '<button class="tool-approval-btn deny" onclick="approveFromNotification(' + notif.approvalIndex + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + '</button>' +
-                    '</div>' +
-                '</div>';
-        }
-
-        var indicesJson = JSON.stringify(approvalIndices).replace(/"/g, '&quot;');
-        var bulkActionsHtml =
-            '<div class="notification-bulk-actions">' +
-                '<button class="tool-approval-btn allow" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'allow\')">' + UI_ICONS.check + t('Allow All ({count})', { count: chatNotifications.length }) + '</button>' +
-                '<button class="tool-approval-btn session" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'session\')" title="' + escapeHtml(t('Allow all for this chat (and its sub-agents)')) + '">' + UI_ICONS.clock + t('All This Chat') + '</button>' +
-                '<button class="tool-approval-btn deny" onclick="approveAllFromNotification(' + indicesJson + ', \'' + escapeJsString(chatId) + '\', \'deny\')">' + UI_ICONS.close + t('Deny All') + '</button>' +
-            '</div>';
-
-        bodyHtml =
-            (isCurrentChat ? '<span class="notification-message">' + t('The agent wants to run:') + '</span>' : '<span class="notification-message">' + t('{chat} wants to run:', { chat: '<strong>' + escapeHtml(firstNotification.chatTitle === 'New Chat' ? t('New Chat') : firstNotification.chatTitle) + '</strong>' }) + '</span>') +
-            '<div class="notification-tools-list">' + toolsHtml + '</div>' +
-            bulkActionsHtml;
-
-        actionsHtml =
-            (isCurrentChat ? '' : '<button class="tool-approval-btn" onclick="goToApprovalChat(\'' + escapeJsString(chatId) + '\')">' + UI_ICONS.chat + t('Go to chat') + '</button>');
-    }
-
-    var expandBtn = '<button class="notification-expand" onclick="toggleNotificationExpand()" title="' + escapeHtml(t('Expand')) + '">' + UI_ICONS.expand + '</button>';
-    card.innerHTML =
-        '<div class="notification-header">' +
-            '<span class="notification-icon">' + UI_ICONS.bell + '</span>' +
-            '<span class="notification-title">' + t('Permission Required') + '</span>' +
-            queueBadge +
-            expandBtn +
-            '<button class="notification-close" onclick="dismissApprovalNotification()" aria-label="' + escapeHtml(t('Dismiss')) + '">' + UI_ICONS.close + '</button>' +
-        '</div>' +
-        '<div class="notification-body">' + bodyHtml + '</div>' +
-        (actionsHtml ? '<div class="notification-actions">' + actionsHtml + '</div>' : '');
-    card.className = 'approval-card show';
+    _renderApprovalCard(card, chatNotifications);
 }
 
 function dismissApprovalNotification() {
@@ -896,10 +1185,23 @@ function handleOpenChatFromNotificationMessage(msg, getCurrentTab) {
 }
 
 // Handle approval directly from notification without navigating to chat
-async function approveFromNotification(approvalIndex, chatId, action) {
+// extra: optional { userMessage, userIntent } (Option D "…with message" / "Deny & stop task").
+async function approveFromNotification(approvalIndex, chatId, action, extra) {
+    // Row note (grouped card ✎): onclick passes no extra, so pick up the open note.
+    var _ui = typeof _approvalUi !== 'undefined' ? _approvalUi : null;
+    if (_ui) {
+        var _nk = chatId + ':' + approvalIndex;
+        if (extra === undefined && _ui.notes[_nk] && String(_ui.notes[_nk]).trim()) {
+            extra = { userMessage: String(_ui.notes[_nk]).trim() };
+        }
+        delete _ui.notes[_nk];
+        if (_ui.compose && _ui.compose.chatId === chatId && _ui.compose.scope === 'single' && _ui.compose.idx === approvalIndex) _ui.compose = null;
+        _ui.menu = null;
+    }
     // Call the existing approval handler (skip notification clear - we handle it here)
     // handleApproval will skip runAgent when called from notification
-    await handleApproval(approvalIndex, action, true, chatId);
+    if (extra) await handleApproval(approvalIndex, action, true, chatId, extra);
+    else await handleApproval(approvalIndex, action, true, chatId);
 
     // Check if this was a programmatic tool call (widget/js_eval bridge)
     // Programmatic calls handle their own flow via promise resolution - don't trigger runAgent
@@ -940,15 +1242,38 @@ async function approveFromNotification(approvalIndex, chatId, action) {
     }
 }
 
-async function approveAllFromNotification(approvalIndices, chatId, action) {
+// extra: optional { userMessage, userIntent } applied to every call;
+// perCall: optional { [approvalIndex]: note } combined with extra.userMessage.
+async function approveAllFromNotification(approvalIndices, chatId, action, extra, perCall) {
     // Parse JSON string if passed from onclick attribute
     if (typeof approvalIndices === 'string') {
         try { approvalIndices = JSON.parse(approvalIndices); } catch(e) { approvalIndices = []; }
     }
     if (!Array.isArray(approvalIndices)) approvalIndices = [];
+    // Collect open row notes when the caller passed no perCall map; clear used notes.
+    var _uiAll = typeof _approvalUi !== 'undefined' ? _approvalUi : null;
+    if (_uiAll) {
+        var _collect = perCall === undefined;
+        if (_collect) perCall = {};
+        for (var _n = 0; _n < approvalIndices.length; _n++) {
+            var _k = chatId + ':' + approvalIndices[_n];
+            var _v = _uiAll.notes[_k];
+            if (_collect && _v && String(_v).trim()) perCall[approvalIndices[_n]] = String(_v).trim();
+            delete _uiAll.notes[_k];
+        }
+        if (_uiAll.compose && _uiAll.compose.chatId === chatId) _uiAll.compose = null;
+        _uiAll.menu = null;
+    }
     // Handle all approvals (skip notification clear - we handle it here)
     for (var i = 0; i < approvalIndices.length; i++) {
-        await handleApproval(approvalIndices[i], action, true, chatId);
+        var _ex = extra;
+        var _pc = perCall && perCall[approvalIndices[i]];
+        if (_pc) {
+            var _bm = extra && extra.userMessage;
+            _ex = Object.assign({}, extra || {}, { userMessage: _bm ? (_pc + '\n' + _bm) : _pc });
+        }
+        if (_ex) await handleApproval(approvalIndices[i], action, true, chatId, _ex);
+        else await handleApproval(approvalIndices[i], action, true, chatId);
     }
 
     // Check if any of these were programmatic tool calls
@@ -976,7 +1301,7 @@ async function approveAllFromNotification(approvalIndices, chatId, action) {
 // mousedown preventDefault stops the browser from moving focus to the clicked button,
 // while still allowing the click event to fire normally
 document.addEventListener('mousedown', function(e) {
-    if (e.target.closest('.tool-approval-btn')) {
+    if (e.target.closest('.tool-approval-btn, .approval-menu-item')) {
         e.preventDefault();
     }
 }, true);

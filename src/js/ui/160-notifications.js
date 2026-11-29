@@ -373,7 +373,11 @@ function showToolApprovalPromptBatch(displayName, args, permissionKey, toolCallI
 // tools/120-actions.js popover, ui/220-notification-system.js cards) and an
 // UNKNOWN action is treated as 'deny' (default-deny, never approve).
 var APPROVAL_ACTIONS = { allow: 1, session: 1, auto: 1, deny: 1 };
-async function handleApproval(approvalIndex, action, skipNotificationClear, targetChatId) {
+// extra: optional { userMessage, userIntent } — a note the user attached to the
+// verdict ("Allow with message…", "Deny with reason…", "Deny & stop task").
+// Stamped on the approval row ONLY when non-empty, so a plain click leaves the
+// row byte-identical to before; the resolver stays a boolean.
+async function handleApproval(approvalIndex, action, skipNotificationClear, targetChatId, extra) {
     if (!Object.prototype.hasOwnProperty.call(APPROVAL_ACTIONS, action)) action = 'deny';
     // Legit callers always pass a real row index (a non-negative integer).
     var _validIndex = typeof approvalIndex === 'number' && isFinite(approvalIndex)
@@ -561,6 +565,12 @@ async function handleApproval(approvalIndex, action, skipNotificationClear, targ
     } else if (action === 'deny') {
         msg.status = 'denied';
     }
+    if (extra && typeof extra === 'object') {
+        var _um = typeof extra.userMessage === 'string' ? extra.userMessage.trim() : '';
+        if (_um) msg.userMessage = _um.slice(0, 4000);
+        var _ui = extra.userIntent;
+        if (_ui === 'stop' && action === 'deny') msg.userIntent = 'stop';
+    }
 
     saveChatsToStorage();
 
@@ -711,6 +721,18 @@ function initClaudeOAuth() {
 }
 
 var _oauthStatusGeneration = 0;
+// Why the last Claude token refresh failed (from claude-oauth-status
+// lastRefreshError {cause, status, errorCode, at}), shown in the pill tooltip
+// while signed out/expired. Never holds token text (only these fields are read).
+var _claudeRefreshErrorHint = '';
+function _claudeRefreshErrorText(rec) {
+    if (!rec || !rec.cause) return '';
+    var detail = [rec.cause, rec.status, rec.errorCode].filter(function(x) { return x != null && x !== ''; })
+        .map(function(x) { return String(x).replace(/[^\w.:-]/g, '').slice(0, 40); }).join(' ');
+    var when = '';
+    try { if (rec.at) when = ' (' + new Date(rec.at).toLocaleString() + ')'; } catch (e) {}
+    return t('Last token refresh failed: {detail}', { detail: detail }) + when;
+}
 function _oauthStatusStillCurrent(generation, providerName, providerFlag) {
     var current = getProviderById(currentProvider);
     return generation === _oauthStatusGeneration && !!current && current.name === providerName && !!current[providerFlag];
@@ -728,6 +750,7 @@ function updateClaudeOAuthStatus() {
             setLLMConnectionStatus('disconnected');
             return;
         }
+        _claudeRefreshErrorHint = (response.loggedIn && response.expired) ? _claudeRefreshErrorText(response.lastRefreshError) : '';
         if (response.loggedIn && !response.expired) {
             setLLMConnectionStatus('connected');
         } else if (response.pending) {
@@ -860,7 +883,8 @@ function updateModelConnectionDot() {
             // so don't advertise "Click to logout" here.
             el.title = t('{name} — Connected', { name: name });
         } else if (isOAuth && isDisconnected) {
-            el.title = t('{name} — Click to login', { name: name });
+            el.title = t('{name} — Click to login', { name: name }) +
+                (provider.isClaudeOAuth && _claudeRefreshErrorHint ? '\n' + _claudeRefreshErrorHint : '');
         } else {
             el.title = name;
         }

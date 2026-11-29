@@ -478,7 +478,7 @@ describe('ui notifications › tool approval card', function() {
         assert.strictEqual(c.querySelector('.notification-instance-badge').textContent, 'dev1');
         var det = c.querySelector('details.notification-params');
         assert.ok(det && !det.open); assert.match(det.querySelector('pre').textContent, /table: incident/);
-        var labels = t.$$('#approval-card .notification-actions button').map(function(b) { return b.textContent.trim(); });
+        var labels = t.$$('#approval-card .notification-actions button:not(.approval-split-caret)').map(function(b) { return b.textContent.trim(); });
         assert.deepStrictEqual(labels, ['Allow', 'This Chat', 'Deny'], 'no "Go to chat" on the current chat');
         assert.strictEqual(c.querySelector('.notification-queue-badge'), null);
         var row = t.g.chats.c1.messages[1];

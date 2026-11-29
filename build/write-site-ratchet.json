@@ -86,6 +86,7 @@
       "src/js/tools/020-tool-execution.js": 4,
       "src/js/tools/110-smart-documents.js": 1,
       "src/js/tools/120-actions.js": 1,
+      "src/js/tools/170-local-folders.js": 1,
       "src/js/ui/020-dashboard.js": 1,
       "src/js/worker/110-agent-checkpoint.js": 2
     },

@@ -1529,20 +1529,27 @@ async function _handleApprovalPromptFromOffscreen(msg) {
         // always_allowed / denied) + ids so the SW can flip its authoritative
         // row and broadcast 'approvalSettled' to the other panels (AB-2).
         var _rowStatus = null;
+        var _rowUserMessage = null, _rowUserIntent = null;
         try {
             var _abRow = (typeof findExistingApprovalRow === 'function')
                 ? findExistingApprovalRow(chats[msg.chatId], msg.toolCallId) : null;
             if (_abRow && _abRow.msg && _abRow.msg.status && _abRow.msg.status !== 'pending') _rowStatus = _abRow.msg.status;
+            // Option D: the user's note / intent attached to the verdict.
+            if (_abRow && _abRow.msg && _abRow.msg.userMessage) _rowUserMessage = _abRow.msg.userMessage;
+            if (_abRow && _abRow.msg && _abRow.msg.userIntent) _rowUserIntent = _abRow.msg.userIntent;
         } catch (eR) {}
         if (_agentBusPort) {
-            _agentBusPort.postMessage({
+            var _apr = {
                 type: 'exec-approval-prompt-result',
                 approvalRequestId: msg.approvalRequestId,
                 allowed: !!approved,
                 chatId: msg.chatId,
                 toolCallId: msg.toolCallId,
                 status: _rowStatus
-            });
+            };
+            if (_rowUserMessage) _apr.userMessage = _rowUserMessage;
+            if (_rowUserIntent) _apr.userIntent = _rowUserIntent;
+            _agentBusPort.postMessage(_apr);
         }
     } catch (e) {
         if (_agentBusPort) {

@@ -92,3 +92,18 @@
 .api-provider-btn:hover { background: var(--secondary-light); color: var(--text-primary); }
 .api-provider-btn.danger:hover { background: var(--danger-light); color: var(--danger); }
 .api-provider-btn svg { width: 14px; height: 14px; }
+
+/* Approval popup: open menus must escape the card's overflow clip */
+.approval-card.approval-menu-open { overflow: visible; }
+/* "…with message" compose (single: between body and action bar; grouped: above bulk bar) */
+.approval-compose { padding: 0 12px var(--space-4); }
+.approval-compose.approval-compose-bulk { padding: 0; margin-top: var(--space-5); }
+.approval-compose-input { display: block; width: 100%; box-sizing: border-box; min-height: 52px; max-height: 160px; resize: vertical; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-white); color: var(--text-primary); font: inherit; font-size: var(--text-body-sm); }
+.approval-compose-input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+.approval-compose-hint { margin-top: var(--space-2); font-size: var(--text-caption); color: var(--text-secondary); }
+/* Grouped rows: ✎ note toggle + one-line note input */
+.notification-tool-actions .tool-approval-btn.approval-note-toggle { font-size: var(--text-body-sm); line-height: 1; }
+.notification-tool-actions .tool-approval-btn.approval-note-toggle.active { background: var(--primary-lighter); border-color: var(--primary); }
+.notification-tool-item.has-note { flex-wrap: wrap; }
+.approval-note-input { flex-basis: 100%; min-width: 0; box-sizing: border-box; padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-white); color: var(--text-primary); font: inherit; font-size: var(--text-body-sm); }
+.approval-note-input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }

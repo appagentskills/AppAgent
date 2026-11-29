@@ -2039,24 +2039,52 @@ async function _sdocWsRows(repo, withDeleted) {
     return rows.filter(function(r) { return r && r.path && (!r.deleted || (withDeleted && r.dirty)); });
 }
 
+// Settle p within ms: a step that never settles (or rejects) yields fallback, so one stuck
+// source (e.g. a hanging FileSystemHandle.queryPermission) cannot keep the rail on "Loading…".
+var SDOC_SRC_STEP_TIMEOUT_MS = 8000;
+function _sdocWithTimeout(p, ms, fallback) {
+    return new Promise(function(resolve) {
+        var done = false;
+        var timer = setTimeout(function() { if (!done) { done = true; resolve(fallback); } }, ms);
+        Promise.resolve(p).then(function(v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+            function() { if (!done) { done = true; clearTimeout(timer); resolve(fallback); } });
+    });
+}
+
+// listLocalFolders timed out: rebuild the folder list from the registry row with every
+// connected folder as 'prompt' (shown as "Needs re-grant") instead of dropping them.
+async function _sdocFolderFallback() {
+    var out = typeof _lfVirtualEntry === 'function' ? [_lfVirtualEntry()] : [];
+    if (typeof _lfReadRow !== 'function' || typeof _lfPublic !== 'function') return out;
+    var rows = await _sdocWithTimeout(_lfReadRow(), 2000, null);
+    (Array.isArray(rows) ? rows : []).forEach(function(r) { if (r && r.id) out.push(_lfPublic(r, 'prompt')); });
+    return out;
+}
+
 // Enumerate every source once per page open (openDocumentsView resets the cache).
 async function sdocLoadSources() {
     var out = [], wsRows = {};
     if (typeof listLocalFolders === 'function') {
         try {
-            (await listLocalFolders()).forEach(function(f) {
+            var folders = await _sdocWithTimeout(listLocalFolders(), SDOC_SRC_STEP_TIMEOUT_MS, null);
+            if (!folders) folders = await _sdocFolderFallback();
+            (folders || []).forEach(function(f) {
                 out.push({ id: 'lf:' + f.id, type: f.kind === 'virtual' ? 'virtual' : 'local', folderId: f.id, label: f.label, name: f.name, access: f.access, permission: f.permission });
             });
         } catch (e) {}
     }
     if (typeof getAllWorkspaceMetas === 'function') {
         try {
-            var metas = await getAllWorkspaceMetas();
+            var metas = (await _sdocWithTimeout(getAllWorkspaceMetas(), SDOC_SRC_STEP_TIMEOUT_MS, [])) || [];
+            // Per-workspace rows + ignore filter load in parallel (worst case one step timeout, not 2·M).
+            var loaded = await Promise.all(metas.map(function(m) {
+                var rowsP = _sdocWithTimeout(Promise.resolve().then(function() { return _sdocWsRows(m.repo, true); }), SDOC_SRC_STEP_TIMEOUT_MS, []);
+                var ignP = typeof wsGetIgnoreFilterLocal === 'function'
+                    ? _sdocWithTimeout(Promise.resolve().then(function() { return wsGetIgnoreFilterLocal(m.repo); }), SDOC_SRC_STEP_TIMEOUT_MS, null) : null;
+                return Promise.all([rowsP, ignP]);
+            }));
             for (var i = 0; i < metas.length; i++) {
-                var m = metas[i], rows = [];
-                try { rows = await _sdocWsRows(m.repo, true); } catch (e) {}
-                var ign = null;
-                if (typeof wsGetIgnoreFilterLocal === 'function') { try { ign = await wsGetIgnoreFilterLocal(m.repo); } catch (e) {} }
+                var m = metas[i], rows = loaded[i][0] || [], ign = loaded[i][1] || null;
                 wsRows[m.repo] = rows;
                 var live = rows.filter(function(r) { return !r.deleted; });
                 var parts = String(m.repo).split('::');
@@ -4171,7 +4199,12 @@ function sdocSrcConnect() {
             // Close the add-source dialog and select (and persist) the new folder.
             sdocSrcState.addOpen = false; sdocSrcState.addHandle = null; sdocSrcState.sel = 'lf:' + entry.id; sdocSrcState.path = '';
             try { if (typeof appStorage !== 'undefined' && appStorage) appStorage.setItem('documentsPageSource', sdocSrcState.sel); } catch (e) {}
-            if (typeof showSnackbar === 'function') showSnackbar(_sdsT('Connected {folder}', { folder: entry.label }), 'success');
+            if (typeof showSnackbar === 'function') {
+                // persisted:false = the browser couldn't store the handle (e.g. "Failed to write blobs"):
+                // the folder works now but is gone after a restart.
+                if (entry.persisted === false) showSnackbar(_sdsT('Connected {folder} for this session only — the browser couldn\'t remember the folder', { folder: entry.label }), 'warning');
+                else showSnackbar(_sdsT('Connected {folder}', { folder: entry.label }), 'success');
+            }
         }
         return _sdocAfterFolderChange();
     }, function(e) {

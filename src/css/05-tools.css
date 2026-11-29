@@ -27,6 +27,7 @@
 .tool-status.pending { color: var(--warning-hover); }
 .tool-status.allowed, .tool-status.always_allowed, .tool-status.session_allowed { color: var(--success); }
 .tool-status.denied { color: var(--danger); }
+.tool-status-note { font-size: var(--text-caption); color: var(--text-secondary); font-style: italic; margin-inline-start: 6px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-status-message { font-size: var(--text-body); color: var(--primary); font-weight: var(--font-semibold); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .message.assistant .message-content { margin-inline-end: 20%; padding: var(--space-4) 0; white-space: normal; line-height: var(--leading-loose); color: var(--text-primary); }
 .message.assistant .message-content.intermediate-content { color: var(--text-secondary); font-size: var(--text-body); padding: var(--space-2) 0; }

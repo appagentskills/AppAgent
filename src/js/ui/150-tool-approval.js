@@ -23,6 +23,40 @@ function _approvalRowMatchesCall(row, toolName, displayName, permissionKey, args
     return _approvalStableJson(row.args || {}) === _approvalStableJson(args || {});
 }
 
+// Option D: gate verdict incl. the user's optional note / intent. With no note
+// and no intent the result is byte-identical to the historical one. Mirrors
+// _swApprovalVerdict (worker/120-tool-routing.js).
+function _pageApprovalVerdict(displayName, allowed, userMessage, userIntent) {
+    var um = (typeof userMessage === 'string') ? userMessage.trim() : '';
+    if (allowed) {
+        var ok = { allowed: true };
+        if (um) ok.userMessage = um;
+        return ok;
+    }
+    var stop = userIntent === 'stop';
+    var base = displayName + ' was denied by the user. Stop this operation — don\'t retry it or work around it. Acknowledge the denial and ask the user how they\'d like to proceed.';
+    var err;
+    if (!um && !stop) err = base;
+    else if (stop) err = base + (um ? ' User\'s reason: "' + um + '"' : '') + ' The user chose to stop the task: end your turn now without further tool calls.';
+    else err = displayName + ' was denied by the user for this call. User\'s reason: "' + um + '". Follow the user\'s reason: do not repeat this exact call; you may try another way that respects it, or ask the user if it is unclear.';
+    var res = { allowed: false, error: err };
+    if (um) res.userMessage = um;
+    if (stop) res.userIntent = 'stop';
+    return res;
+}
+
+function _pageApprovalRowExtra(chatId, toolCallId) {
+    var c = chats[chatId];
+    if (!c || !Array.isArray(c.messages) || !toolCallId) return {};
+    for (var i = c.messages.length - 1; i >= 0; i--) {
+        var m = c.messages[i];
+        if (m && m.role === 'approval' && m.toolCallId === toolCallId) {
+            return { userMessage: m.userMessage, userIntent: m.userIntent };
+        }
+    }
+    return {};
+}
+
 async function requestProgrammaticToolApproval(toolName, args, options) {
     options = options || {};
     var methodOrAction = null;
@@ -133,9 +167,9 @@ async function requestProgrammaticToolApproval(toolName, args, options) {
                     break;
                 }
                 if (msg.status === 'allowed' || msg.status === 'session_allowed' || msg.status === 'always_allowed') {
-                    return Object.assign({ allowed: true }, baseResult);
+                    return Object.assign(_pageApprovalVerdict(displayName, true, msg.userMessage, msg.userIntent), baseResult);
                 } else if (msg.status === 'denied') {
-                    return Object.assign({ allowed: false, error: displayName + ' was denied by the user. Stop this operation — don\'t retry it or work around it. Acknowledge the denial and ask the user how they\'d like to proceed.' }, baseResult);
+                    return Object.assign(_pageApprovalVerdict(displayName, false, msg.userMessage, msg.userIntent), baseResult);
                 }
                 // status === 'pending' should not happen here (means approval in progress)
                 break;
@@ -163,9 +197,6 @@ async function requestProgrammaticToolApproval(toolName, args, options) {
         }
     }
 
-    if (approved) {
-        return Object.assign({ allowed: true }, baseResult);
-    } else {
-        return Object.assign({ allowed: false, error: displayName + ' was denied by the user. Stop this operation — don\'t retry it or work around it. Acknowledge the denial and ask the user how they\'d like to proceed.' }, baseResult);
-    }
+    var _apx = _pageApprovalRowExtra(targetChatId, toolCallId);
+    return Object.assign(_pageApprovalVerdict(displayName, !!approved, _apx.userMessage, _apx.userIntent), baseResult);
 }

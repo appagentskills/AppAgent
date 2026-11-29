@@ -28,3 +28,29 @@
 .tool-approval-status { font-size: var(--text-body-sm); font-weight: var(--font-medium); padding: var(--space-2) var(--space-6); border-radius: var(--radius-sm); }
 .tool-approval-status.allowed { color: var(--success-hover); background: var(--success-light); }
 .tool-approval-status.denied { color: var(--danger-hover); background: var(--danger-light); }
+
+/* Approval split buttons (main action + ▾ caret) and their lazily-built menus */
+.approval-split { position: relative; display: inline-flex; align-items: stretch; }
+.approval-split > .tool-approval-btn:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.approval-split > .approval-split-caret { border-start-start-radius: 0; border-end-start-radius: 0; margin-inline-start: -1px; padding-inline: var(--space-3); font-size: var(--text-caption); line-height: 1; }
+.approval-split.open > .approval-split-caret { background: var(--secondary-light); }
+.approval-split-menu { position: absolute; bottom: calc(100% + 4px); inset-inline-start: 0; z-index: 2; min-width: 190px; display: flex; flex-direction: column; gap: 2px; padding: var(--space-2); background: var(--bg-white); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
+.approval-menu-item { display: block; width: 100%; text-align: start; padding: var(--space-3) var(--space-5); border: none; border-inline-start: 3px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font-size: var(--text-body-sm); font-weight: var(--font-medium); cursor: pointer; white-space: nowrap; }
+.approval-menu-item:hover { background: var(--secondary-light); }
+.approval-menu-item:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.approval-menu-item.allow { border-inline-start-color: var(--success); }
+.approval-menu-item.allow:hover { background: var(--success-lighter); }
+.approval-menu-item.session { border-inline-start-color: var(--secondary); }
+.approval-menu-item.auto { border-inline-start-color: var(--primary); }
+.approval-menu-item.auto:hover { background: var(--primary-lighter); }
+.approval-menu-item.deny { border-inline-start-color: var(--danger); }
+.approval-menu-item.deny:hover { background: var(--danger-lighter); }
+/* Clickable URLs + copy icon inside the approval params preview */
+.approval-param-link { color: var(--primary); text-decoration: underline; word-break: break-all; }
+.approval-param-link:hover { text-decoration-thickness: 2px; }
+.approval-param-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; border-radius: 2px; }
+.approval-param-copy { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; width: 18px; height: 18px; margin-inline-start: 2px; padding: 0; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); cursor: pointer; }
+.approval-param-copy .ui-icon { width: 12px; height: 12px; }
+.approval-param-copy:hover { background: var(--secondary-light); color: var(--text-primary); }
+.approval-param-copy:focus-visible { outline: 2px solid var(--primary); outline-offset: 0; }
+.approval-param-copy.copied { color: var(--success); }

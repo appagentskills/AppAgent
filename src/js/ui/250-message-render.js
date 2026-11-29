@@ -1536,7 +1536,13 @@ function renderMessages() {
                     }
                     if (approval) {
                         var statusLabel = approval.msg.status === 'pending' ? t('Pending') : (approval.msg.status === 'allowed' ? t('Allowed') : (approval.msg.status === 'always_allowed' ? t('Always') : (approval.msg.status === 'session_allowed' ? t('This chat') : t('Denied'))));
-                        html += '<span class="tool-status ' + approval.msg.status + '">' + statusLabel + '</span>';
+                        if (approval.msg.status === 'denied' && approval.msg.userIntent === 'stop') statusLabel = t('Denied & stopped');
+                        html += '<span class="tool-status ' + approval.msg.status + '">' + escapeHtml(statusLabel) + '</span>';
+                        var apNote = (typeof approval.msg.userMessage === 'string') ? approval.msg.userMessage.trim() : '';
+                        if (apNote) {
+                            var apNoteShort = apNote.length > 80 ? apNote.slice(0, 79) + '\u2026' : apNote;
+                            html += '<span class="tool-status-note" title="' + escapeHtml(apNote) + '">' + escapeHtml(apNoteShort) + '</span>';
+                        }
                     }
                     html += '</summary>';
                     var copyId = storeRawCopy(maskSecretToolArgs(tc.function.arguments));

@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.1.47
+
+### New
+- Add an optional message when you approve or deny a tool call.
+- Links in approval cards are clickable, with a copy button.
+
+### Fixes
+- Claude sign-in renews more reliably and explains why when it can't.
+- Connecting a local folder no longer fails with "Failed to write blobs".
+- The Documents Sources list no longer gets stuck on "Loading…".
+- "Deny & stop" is respected when an approval is replayed.
+
+---
+
 ## v1.1.46
 
 ### New

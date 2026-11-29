@@ -38,6 +38,12 @@ function _writeCreditsCache(providerName, value) {
     appStorage.setItem('cachedCredits', value);
     appStorage.setItem('cachedCreditsProvider', providerName);
 }
+// The usage text sits inside the model pill, whose click opens the model menu
+// (which also refreshes usage) — say so, and expose the current value.
+function _setCreditsAriaLabel(el, value) {
+    if (!el) return;
+    el.setAttribute('aria-label', value ? t('Usage: {value}, click to open the model menu', { value: value }) : t('Usage, click to open the model menu'));
+}
 
 async function fetchCredits() {
     var generation = ++_creditsRequestGeneration;
@@ -66,11 +72,13 @@ async function fetchCredits() {
         if (creditsEl) {
             creditsEl.innerHTML = '<span class="credits-icon">' + UI_ICONS.money + '</span>' + cachedUsage;
             creditsEl.className = 'credits-display';
+            _setCreditsAriaLabel(creditsEl, cachedUsage);
             creditsEl.style.display = '';
         }
         if (homeCreditsEl) {
             homeCreditsEl.innerHTML = '<span class="credits-icon">' + UI_ICONS.money + '</span>' + cachedUsage;
             homeCreditsEl.className = 'credits-display';
+            _setCreditsAriaLabel(homeCreditsEl, cachedUsage);
             homeCreditsEl.style.display = '';
         }
     }
@@ -114,7 +122,7 @@ async function fetchCredits() {
                 var cgTitle = t('{percent}% used', { percent: cu.pill.percent.toFixed(1) }) +
                     (cgReset ? ' \u00b7 ' + t('resets in {time}', { time: cgReset }) : '') +
                     (cgWeekly ? ' \u00b7 ' + t('{label}: {percent}%', { label: usageLimitLabelText(cgWeekly.label, true), percent: cgWeekly.percent.toFixed(1) }) : '') +
-                    ' | ' + t('Click to refresh');
+                    ' | ' + t('Click to open the model menu');
                 var cgClass = 'credits-display';
                 if (cu.pill.percent > 80) cgClass += ' error';
                 _writeCreditsCache(providerName, cgText);
@@ -124,6 +132,7 @@ async function fetchCredits() {
                 var cgHtml = '<span class="credits-icon">' + UI_ICONS.money + '</span>' + cgText;
                 if (creditsEl) { creditsEl.innerHTML = cgHtml; creditsEl.className = cgClass; creditsEl.title = cgTitle; creditsEl.style.display = ''; }
                 if (homeCreditsEl) { homeCreditsEl.innerHTML = cgHtml; homeCreditsEl.className = cgClass; homeCreditsEl.title = cgTitle; homeCreditsEl.style.display = ''; }
+                _setCreditsAriaLabel(creditsEl, cgText); _setCreditsAriaLabel(homeCreditsEl, cgText);
                 // Usage section of the model menu — reuse the Claude renderer by feeding
                 // it the normalized appagent-usage-limits shape claudeUsageModelFromRl
                 // parses (session bucket = primary 5h window, weekly = secondary).
@@ -181,7 +190,7 @@ async function fetchCredits() {
                 // plan buckets to go null.
                 var euTip = parseClaudeExtraUsage(rl);
                 var euTipStr = euTip ? ' \u00b7 ' + t('extra usage: {percent}% ({used} / {limit})', { percent: euTip.pct.toFixed(1), used: euTip.usedStr, limit: euTip.limitStr }) : '';
-                creditTitle = t('{percent}% used', { percent: util.toFixed(1) }) + (resetStr ? ' \u00b7 ' + t('resets in {time}', { time: resetStr }) : '') + euTipStr + ' | ' + t('Click to refresh');
+                creditTitle = t('{percent}% used', { percent: util.toFixed(1) }) + (resetStr ? ' \u00b7 ' + t('resets in {time}', { time: resetStr }) : '') + euTipStr + ' | ' + t('Click to open the model menu');
                 if (util > 80) cssClass += ' error';
             } else {
                 // Subscription on extra-usage only: five_hour/seven_day come back
@@ -190,7 +199,7 @@ async function fetchCredits() {
                 var eu = parseClaudeExtraUsage(rl);
                 if (!eu) throw new Error('No utilization');
                 displayText = Math.round(eu.pct) + '%';
-                creditTitle = t('Extra usage: {percent}% used', { percent: eu.pct.toFixed(1) }) + ' \u00b7 ' + eu.usedStr + ' / ' + eu.limitStr + ' | ' + t('Click to refresh');
+                creditTitle = t('Extra usage: {percent}% used', { percent: eu.pct.toFixed(1) }) + ' \u00b7 ' + eu.usedStr + ' / ' + eu.limitStr + ' | ' + t('Click to open the model menu');
                 if (eu.pct > 80) cssClass += ' error';
             }
             if (displayText) {
@@ -203,6 +212,7 @@ async function fetchCredits() {
                 var creditHtml = '<span class="credits-icon">' + UI_ICONS.money + '</span>' + displayText;
                 if (creditsEl) { creditsEl.innerHTML = creditHtml; creditsEl.className = cssClass; creditsEl.title = creditTitle; creditsEl.style.display = ''; }
                 if (homeCreditsEl) { homeCreditsEl.innerHTML = creditHtml; homeCreditsEl.className = cssClass; homeCreditsEl.title = creditTitle; homeCreditsEl.style.display = ''; }
+                _setCreditsAriaLabel(creditsEl, displayText); _setCreditsAriaLabel(homeCreditsEl, displayText);
                 // Per-limit bars shown at the top of the model menu (pill click
                 // opens the menu and refreshes usage).
                 setUsageDetail(providerName, rl);
@@ -244,14 +254,14 @@ async function fetchCredits() {
         var data = await res.json();
         if (!_creditsRequestStillCurrent(generation, providerName)) return;
         var displayText = '';
-        var creditTitle = t('Click to refresh');
+        var creditTitle = t('Click to open the model menu');
         var cssClass = 'credits-display';
 
         if (data.data && data.data.total_credits !== undefined) {
             // OpenRouter format
             var remaining = (data.data.total_credits - data.data.total_usage).toFixed(2);
             displayText = '$' + remaining;
-            creditTitle = t('Credits: {amount}', { amount: '$' + data.data.total_credits.toFixed(2) }) + ' | ' + t('Used: {amount}', { amount: '$' + data.data.total_usage.toFixed(2) }) + ' | ' + t('Click to refresh');
+            creditTitle = t('Credits: {amount}', { amount: '$' + data.data.total_credits.toFixed(2) }) + ' | ' + t('Used: {amount}', { amount: '$' + data.data.total_usage.toFixed(2) }) + ' | ' + t('Click to open the model menu');
         } else if (data.five_hour) {
             // Claude usage format
             var fiveHour = data.five_hour.utilization;
@@ -265,7 +275,7 @@ async function fetchCredits() {
                 }
             }
             displayText = resetStr ? t('{percent}% for {time}', { percent: Math.round(fiveHour), time: resetStr }) : Math.round(fiveHour) + '%';
-            creditTitle = t('{percent}% used', { percent: fiveHour.toFixed(1) }) + (resetStr ? ' \u00b7 ' + t('resets in {time}', { time: resetStr }) : '') + ' | ' + t('Click to refresh');
+            creditTitle = t('{percent}% used', { percent: fiveHour.toFixed(1) }) + (resetStr ? ' \u00b7 ' + t('resets in {time}', { time: resetStr }) : '') + ' | ' + t('Click to open the model menu');
             if (fiveHour > 80) cssClass += ' error';
             // Same usage bars for the direct claude-usage-format endpoint —
             // its limits array is raw (ISO resets_at, scope.model.display_name),
@@ -299,6 +309,7 @@ async function fetchCredits() {
             homeCreditsEl.title = creditTitle;
             homeCreditsEl.style.display = '';
         }
+        _setCreditsAriaLabel(creditsEl, displayText); _setCreditsAriaLabel(homeCreditsEl, displayText);
     } catch (e) {
         if (!_creditsRequestStillCurrent(generation, providerName)) return;
         console.error('Failed to fetch credits:', e);

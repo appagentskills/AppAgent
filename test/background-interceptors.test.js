@@ -336,7 +336,8 @@ describe('TA4-3: Claude OAuth logout fences an in-flight login/renew (background
             ' inFlight: function() { return claudeRenewInFlight; },' +
             ' ageLastFailure: function(ms) { claudeRenewLastFailure.at -= ms; },' +
             ' lastFailure: function() { return claudeRenewLastFailure; },' +
-            ' ageQuiesce: function(ms) { claudeOAuthQuiescedUntil -= ms; } };')
+            ' ageQuiesce: function(ms) { claudeOAuthQuiescedUntil -= ms; },' +
+            ' bumpLoginSeq: function() { claudeOAuthLoginSeq++; } };')
             .apply(null, names.map(function(n) { return deps[n]; }));
         assert.strictEqual(typeof h.listener, 'function', 'the OAuth listener is registered');
         h.until = async function(pred, label) {
@@ -569,18 +570,22 @@ describe('TA4-3: Claude OAuth logout fences an in-flight login/renew (background
         assert.strictEqual(h.fetches[0].signal.ms, 30000, 'refresh bounded by a 30s timeout signal');
         h.fetches[0].signal.fire();
         await h.fetched(2);
-        assert.match(h.fetches[1].url, /authorize$/, 'timeout falls back to cookie authorize');
-        assert.strictEqual(h.fetches[1].signal.ms, 30000, 'authorize is bounded too');
+        assert.strictEqual(h.fetches[1].body.refresh_token, 'rt-1', 'a timeout is retried once with the same token');
         h.fetches[1].signal.fire();
+        await h.fetched(3);
+        assert.match(h.fetches[2].url, /authorize$/, 'timeout falls back to cookie authorize');
+        assert.strictEqual(h.fetches[2].signal.ms, 30000, 'authorize is bounded too');
+        h.fetches[2].signal.fire();
         var reply = await r.wait();
         assert.match(reply.error, /Claude authorize timed out after 30s/);
         assert.match(reply.error, /Claude token refresh timed out after 30s/);
+        assert.match(reply.error, /\(Token refresh network: no reply from the token endpoint\.\)$/);
         assert.strictEqual(h.bg.inFlight(), null, 'in-flight entry cleared');
         assert.strictEqual(h.store.claudeOAuth.accessToken, 'old');
         var again = h.post({ type: 'claude-oauth-refresh' });
-        await h.fetched(3);
-        assert.strictEqual(h.fetches[2].body.grant_type, 'refresh_token', 'a fresh renewal, not the dead promise');
-        h.fetches[2].resolve(okJson({ access_token: 'fresh', refresh_token: 'rt-2', expires_in: 28800 }));
+        await h.fetched(4);
+        assert.strictEqual(h.fetches[3].body.grant_type, 'refresh_token', 'a fresh renewal, not the dead promise');
+        h.fetches[3].resolve(okJson({ access_token: 'fresh', refresh_token: 'rt-2', expires_in: 28800 }));
         assert.strictEqual((await again.wait()).success, true);
         assert.strictEqual(h.store.claudeOAuth.refreshToken, 'rt-2');
     }, { tags: ['unit'], timeout: 2000 });
@@ -788,7 +793,10 @@ describe('TA4-3: Claude OAuth logout fences an in-flight login/renew (background
         await h.fetched(3);
         h.fetches[2].reject(new Error('Failed to fetch'));
         await h.fetched(4);
-        h.fetches[3].resolve(errJson(500, { error: 'boom' }));
+        assert.strictEqual(h.fetches[3].body.grant_type, 'refresh_token', 'network error retried once');
+        h.fetches[3].reject(new Error('Failed to fetch'));
+        await h.fetched(5);
+        h.fetches[4].resolve(errJson(500, { error: 'boom' }));
         await s2;
         assert.strictEqual(h.store.claudeOAuthLastRefreshError.cause, 'network');
         assert.strictEqual(h.store.claudeOAuthLastRefreshError.status, null);
@@ -869,7 +877,8 @@ describe('TA4-3: Claude OAuth logout fences an in-flight login/renew (background
         var f = h.fetches[0];
         assert.deepStrictEqual([f.url, f.method], ['https://api.anthropic.com/v1/oauth/token', 'POST']);
         assert.deepStrictEqual(f.headers, JSON_HEADERS, 'no Authorization header on the token endpoint');
-        assert.deepStrictEqual(f.body, { grant_type: 'refresh_token', client_id: CLI_ID, refresh_token: 'rt-1' });
+        assert.deepStrictEqual(f.body, { grant_type: 'refresh_token', client_id: CLI_ID, refresh_token: 'rt-1',
+            scope: 'user:profile user:inference user:sessions:claude_code user:mcp_servers' });
         f.resolve(errJson(400, { error: 'invalid_grant' }));
         await h.fetched(2);
         var a = h.fetches[1];
@@ -998,6 +1007,188 @@ describe('TA4-3: Claude OAuth logout fences an in-flight login/renew (background
         await h.fetched(3);
         h.fetches[2].resolve(okJson({ access_token: 'a2', refresh_token: 'rt-2', expires_in: 3600 }));
         assert.strictEqual((await renew.wait()).success, true);
+    }, { tags: ['unit'], timeout: 2000 });
+
+    // ---- Refresh robustness (scope, races, network loss, diagnostics) ----
+    test('scope: refresh sends the granted scope (stored, else CLAUDE_OAUTH.scopes) and stores the response scope', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        assert.strictEqual(h.fetches[0].body.scope, 'user:inference', 'falls back to CLAUDE_OAUTH.scopes');
+        h.fetches[0].resolve(okJson({ access_token: 'a1', refresh_token: 'rt-2', expires_in: 3600, scope: 'user:profile user:inference' }));
+        assert.strictEqual((await p).ok.scope, 'user:profile user:inference');
+        assert.strictEqual(h.store.claudeOAuth.scope, 'user:profile user:inference', 'granted scope persisted');
+        h.store.claudeOAuth.expiresAt = 1;
+        var p2 = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(2);
+        assert.strictEqual(h.fetches[1].body.scope, 'user:profile user:inference', 'the stored grant is sent back');
+        h.fetches[1].resolve(okJson({ access_token: 'a2', refresh_token: 'rt-3', expires_in: 3600 }));
+        assert.strictEqual((await p2).ok.scope, 'user:profile user:inference', 'kept when the reply has no scope');
+        assert.ok(!/user:file_upload/.test(JSON.stringify(h.fetches.map(function(f) { return f.body; }))), 'never widened');
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('scope: 400 invalid_scope retries once WITHOUT scope (same token); invalid_grant does not', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        h.fetches[0].resolve(errJson(400, { error: 'invalid_scope' }));
+        await h.fetched(2);
+        assert.strictEqual('scope' in h.fetches[1].body, false, 'retry omits scope');
+        assert.strictEqual(h.fetches[1].body.refresh_token, 'rt-1');
+        h.fetches[1].resolve(okJson({ access_token: 'ok', refresh_token: 'rt-2', expires_in: 3600 }));
+        assert.strictEqual((await p).ok.refreshToken, 'rt-2');
+        assert.strictEqual(h.store.claudeOAuth.refreshToken, 'rt-2');
+
+        var g = await oauthHarness(expiredWithRefresh());
+        var q = settle(g.bg.renewClaudeToken(g.store.claudeOAuth));
+        await g.fetched(1);
+        g.fetches[0].resolve(errJson(400, { error: 'invalid_grant' }));
+        await g.fetched(2);
+        assert.match(g.fetches[1].url, /authorize$/, 'invalid_grant goes straight to the fallback');
+        g.fetches[1].resolve(errJson(403, { error: { type: 'missing_client_attestation' } }));
+        var e = (await q).err;
+        assert.strictEqual(e.claudeInteractiveRequired, true);
+        assert.match(e.message, /Token refresh rejected 400 invalid_grant/, 'the sign-in prompt names the refresh failure');
+        assert.ok(!/rt-1/.test(e.message), 'no token text');
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('scope: Anthropic-style 400 {error:{type:invalid_request_error}} also retries without scope', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        h.fetches[0].resolve(errJson(400, { type: 'error', error: { type: 'invalid_request_error', message: 'bad scope' } }));
+        await h.fetched(2);
+        assert.strictEqual('scope' in h.fetches[1].body, false, 'retry omits scope');
+        assert.strictEqual(h.fetches[1].body.grant_type, 'refresh_token');
+        h.fetches[1].resolve(okJson({ access_token: 'ok', refresh_token: 'rt-2', expires_in: 3600 }));
+        assert.strictEqual((await p).ok.refreshToken, 'rt-2');
+
+        var g = await oauthHarness(expiredWithRefresh());
+        var q = settle(g.bg.renewClaudeToken(g.store.claudeOAuth));
+        await g.fetched(1);
+        g.fetches[0].resolve(errJson(401, { type: 'error', error: { type: 'invalid_request_error' } }));
+        await g.fetched(2);
+        assert.match(g.fetches[1].url, /authorize$/, 'only a 400 triggers the no-scope retry');
+        g.fetches[1].resolve(errJson(403, { error: { type: 'missing_client_attestation' } }));
+        await q;
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('scope: after a no-scope retry succeeds the rejected scope is not re-saved; next refresh skips scope directly', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        h.store.claudeOAuth.scope = 'user:profile user:inference';
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        assert.strictEqual(h.fetches[0].body.scope, 'user:profile user:inference');
+        h.fetches[0].resolve(errJson(400, { error: 'invalid_scope' }));
+        await h.fetched(2);
+        h.fetches[1].resolve(okJson({ access_token: 'ok', refresh_token: 'rt-2', expires_in: 3600 }));
+        var c = (await p).ok;
+        assert.strictEqual('scope' in c, false, 'rejected scope not re-saved');
+        assert.strictEqual(h.store.claudeOAuth.noRefreshScope, true, 'flagged for the next refresh');
+        h.store.claudeOAuth.expiresAt = 1;
+        var p2 = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(3);
+        assert.strictEqual('scope' in h.fetches[2].body, false, 'no double request: no scope sent');
+        h.fetches[2].resolve(okJson({ access_token: 'ok2', refresh_token: 'rt-3', expires_in: 3600 }));
+        assert.strictEqual((await p2).ok.noRefreshScope, true, 'flag kept while replies carry no scope');
+        assert.strictEqual(h.fetches.length, 3);
+
+        var g = await oauthHarness(expiredWithRefresh());
+        var q = settle(g.bg.renewClaudeToken(g.store.claudeOAuth));
+        await g.fetched(1);
+        g.fetches[0].resolve(errJson(400, { error: 'invalid_scope' }));
+        await g.fetched(2);
+        g.fetches[1].resolve(okJson({ access_token: 'ok', refresh_token: 'rt-2', expires_in: 3600, scope: 'user:inference' }));
+        var d = (await q).ok;
+        assert.deepStrictEqual([d.scope, 'noRefreshScope' in d], ['user:inference', false], 'the reply scope wins, no flag');
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('race: a logout during the refresh fences even a would-be superseded return (stale, store untouched)', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        assert.deepStrictEqual(await h.post({ type: 'claude-oauth-logout' }).wait(), { success: true });
+        var fresh = { accessToken: 'new-login', refreshToken: 'rt-new', expiresAt: Date.now() + 3600 * 1000 };
+        h.store.claudeOAuth = fresh;
+        h.fetches[0].resolve(okJson({ access_token: 'stale-refresh', refresh_token: 'rt-2', expires_in: 3600 }));
+        var e = (await p).err;
+        assert.strictEqual(e && e.claudeOAuthStale, true, 'stale error, not a superseded success');
+        assert.deepStrictEqual(h.store.claudeOAuth, fresh, 'store unchanged');
+        assert.notStrictEqual(h.store.claudeOAuthLastRenew && h.store.claudeOAuthLastRenew.path, 'superseded');
+        assert.deepStrictEqual(h.credsBroadcasts(), [], 'nothing broadcast');
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('race: a sign-in that lands during an in-flight refresh keeps the sign-in creds (storage and seq paths)', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        h.store.claudeOAuth = { accessToken: 'login', refreshToken: 'rt-login', expiresAt: Date.now() + 3600 * 1000 };
+        h.fetches[0].resolve(okJson({ access_token: 'stale-refresh', refresh_token: 'rt-2', expires_in: 3600 }));
+        assert.strictEqual((await p).ok.accessToken, 'login', 'the caller gets the sign-in creds');
+        assert.deepStrictEqual([h.store.claudeOAuth.accessToken, h.store.claudeOAuth.refreshToken], ['login', 'rt-login'], 'not overwritten');
+        assert.strictEqual('claudeOAuthRefreshPending' in h.store, false);
+        assert.deepStrictEqual(h.credsBroadcasts(), [], 'refreshed creds never broadcast');
+        assert.strictEqual(h.store.claudeOAuthLastRenew.path, 'superseded');
+
+        var g = await oauthHarness(expiredWithRefresh());
+        var q = settle(g.bg.renewClaudeToken(g.store.claudeOAuth));
+        await g.fetched(1);
+        g.bg.bumpLoginSeq();
+        g.store.claudeOAuth = { accessToken: 'login2', refreshToken: 'rt-login2', expiresAt: Date.now() + 3600 * 1000 };
+        g.fetches[0].resolve(okJson({ access_token: 'stale-refresh', refresh_token: 'rt-2', expires_in: 3600 }));
+        assert.strictEqual((await q).ok.accessToken, 'login2', 'seq bump + newer stored creds wins');
+        assert.strictEqual(g.store.claudeOAuth.accessToken, 'login2');
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('race: a sign-in whose save FAILED (seq bumped, old creds stored) keeps the rotated token', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        h.bg.bumpLoginSeq(); // sign-in bumped the seq, then its save threw (storage.set rejected / exchange returned {})
+        h.fetches[0].resolve(okJson({ access_token: 'A2', refresh_token: 'R2', expires_in: 3600 }));
+        var res = await p;
+        assert.strictEqual(res.ok && res.ok.accessToken, 'A2', 'renewal resolves with the refreshed creds');
+        assert.deepStrictEqual([h.store.claudeOAuth.accessToken, h.store.claudeOAuth.refreshToken], ['A2', 'R2'], 'R2 persisted, not lost');
+        assert.strictEqual(h.store.claudeOAuthLastRenew.path, 'refresh');
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('quiesce: a reload pause after a network failure blocks the retry (no second fetch, no fallback, no back-off)', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        var q = h.post({ type: 'claude-oauth-quiesce' });
+        h.fetches[0].reject(new TypeError('Failed to fetch'));
+        var err = (await p).err;
+        assert.strictEqual(err && err.claudeOAuthQuiescing, true);
+        await tick();
+        assert.strictEqual(h.fetches.length, 1, 'no retry and no cookie authorize');
+        assert.strictEqual(h.bg.lastFailure(), null, 'not recorded as a renewal failure');
+        assert.deepStrictEqual(await q.wait(), { outcome: 'settled', via: 'renew' });
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('network: one network error is retried with the same refresh token and succeeds; marker cleared', async function() {
+        var h = await oauthHarness(expiredWithRefresh());
+        var p = settle(h.bg.renewClaudeToken(h.store.claudeOAuth));
+        await h.fetched(1);
+        h.fetches[0].reject(new TypeError('Failed to fetch'));
+        await h.fetched(2);
+        assert.deepStrictEqual([h.fetches[1].body.grant_type, h.fetches[1].body.refresh_token], ['refresh_token', 'rt-1']);
+        assert.ok(h.store.claudeOAuthRefreshPending, 'marker kept across the retry');
+        h.fetches[1].resolve(okJson({ access_token: 'net-ok', refresh_token: 'rt-2', expires_in: 3600 }));
+        assert.strictEqual((await p).ok.accessToken, 'net-ok');
+        assert.strictEqual(h.store.claudeOAuth.refreshToken, 'rt-2');
+        assert.strictEqual('claudeOAuthRefreshPending' in h.store, false);
+        assert.strictEqual(h.fetches.length, 2, 'no cookie fallback');
+    }, { tags: ['unit'], timeout: 2000 });
+
+    test('diagnostics: pill tooltip text names cause/status/errorCode, never token text', async function() {
+        var ui = await loadFile('src/js/ui/160-notifications.js');
+        var src = between(ui, 'var _claudeRefreshErrorHint', 'function _oauthStatusStillCurrent(');
+        var fn = new Function('t', src + '\nreturn _claudeRefreshErrorText;')(function(k, v) { return k.replace('{detail}', v.detail); });
+        var txt = fn({ cause: 'rejected', status: 400, errorCode: 'invalid_grant', body: 'sk-ant-ort01-SECRET', at: 0 });
+        assert.match(txt, /^Last token refresh failed: rejected 400 invalid_grant/);
+        assert.ok(!/SECRET|sk-ant/.test(txt));
+        assert.strictEqual(fn(null), '');
     }, { tags: ['unit'], timeout: 2000 });
 });
 

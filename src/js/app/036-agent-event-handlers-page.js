@@ -1123,6 +1123,9 @@ AgentEvents.on('approvalSettled', function(e) {
             if (m && m.role === 'approval' && m.toolCallId === toolCallId) {
                 rowIndex = i;
                 if (m.status === 'pending') m.status = e.status || (e.allowed ? 'allowed' : 'denied');
+                // Option D: copy the user's verdict note / intent (if any).
+                if (e.userMessage && !m.userMessage) m.userMessage = e.userMessage;
+                if (e.userIntent && !m.userIntent) m.userIntent = e.userIntent;
                 break;
             }
         }

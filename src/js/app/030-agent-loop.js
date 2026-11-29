@@ -1445,6 +1445,12 @@ async function runAgent(overrideChatId) {
         }
     }
     
+    // Option D "Deny & stop task" on the pending-tool REPLAY path: _prStop is
+    // set when a replayed result carries the user's stop intent (mirrors
+    // _userStopTurn below); _prStopRun then skips the main loop so the run ends
+    // after the replay — unless a user message was injected mid-replay.
+    var _prStop = false;
+    var _prStopRun = false;
     // Process pending tool calls from previous pause first
     if (pendingToolCalls && pendingToolCalls.length > 0) {
         var assistantMsgIndex = pendingAssistantMsgIndex;
@@ -1452,6 +1458,13 @@ async function runAgent(overrideChatId) {
 
         for (var pci = 0; pci < pendingToolCalls.length; pci++) {
             if (isChatPaused(streamingChatId)) break;
+            if (_prStop) {
+                for (var psi = pci; psi < pendingToolCalls.length; psi++) {
+                    var pstc = pendingToolCalls[psi].tc;
+                    await recordDurableToolResult(chat, pstc.id, pstc.function ? pstc.function.name : 'unknown', JSON.stringify({ success: false, error: 'Not executed: the user denied an earlier call in this batch and chose to stop the task.' }));
+                }
+                break;
+            }
             var tc = pendingToolCalls[pci].tc;
             var toolName = tc && tc.function && tc.function.name ? tc.function.name : 'unknown';
             // SPAWN-REPLAY GUARD: never re-execute spawn-class tools on a
@@ -1565,6 +1578,7 @@ async function runAgent(overrideChatId) {
             }
 
             if (!result) result = { success: false, error: 'Tool returned no result' };
+            if (result._denied && result.intent === 'stop') _prStop = true;
             delete result._denied;
             var screenshotMsg = result._screenshotMessage;
             var screenshotMsgs = result._screenshotMessages;
@@ -1595,10 +1609,15 @@ async function runAgent(overrideChatId) {
         // The injection will be flushed after resuming and all pending tools complete
         // Per-chat pause check: don't consult global `paused` here, it would block
         // injection on chat A just because chat B is paused.
+        var _prInjected = false;
         if (!isChatPaused(streamingChatId) && flushPendingInjection(chat)) {
+            _prInjected = true;
             saveChatsToStorage();
             AgentEvents.emit('userInjected', { chatId: streamingChatId });
         }
+        // Option D on replay: end the run after the replay (denial recorded
+        // above); an injected user message still gets its round-trip.
+        if (_prStop && !_prInjected) _prStopRun = true;
 
         if (isChatPaused(streamingChatId)) {
             // Paused during pending tool processing - exit cleanly. The 'paused'
@@ -1624,6 +1643,8 @@ async function runAgent(overrideChatId) {
     var AGENT_THROTTLE_MAX_RETRIES = 4;
 
     while (!isChatPaused(streamingChatId)) {
+        // Option D on replay (see _prStop above): end the run, no new LLM turn.
+        if (_prStopRun) break;
         // QUEUE-SYNC-FIX (defense-in-depth): a user send can land in the gap
         // between loop steps — no stream controller registered (deleted in
         // callLLMStreaming's finally) and no tool resolver armed — so the
@@ -2154,8 +2175,20 @@ async function runAgent(overrideChatId) {
             if (ANSWER_CARD_TOOLS[_acn]) { _acSawHook = true; return true; }
             return _acn === 'update_action_state';
         }) && _acSawHook;
+        // Option D "Deny & stop task": set when a tool result carries the
+        // user's stop intent; remaining calls get a placeholder result and
+        // the run ends after this batch (see the break after the loop).
+        var _userStopTurn = false;
         for (var i = 0; i < assistantMsg.tool_calls.length; i++) {
             if (isChatPaused(streamingChatId)) break;
+            if (_userStopTurn) {
+                for (var si = i; si < assistantMsg.tool_calls.length; si++) {
+                    var stc = assistantMsg.tool_calls[si];
+                    // recordDurableToolResult persists each placeholder (no new write site).
+                    await recordDurableToolResult(chat, stc.id, stc.function ? stc.function.name : 'unknown', JSON.stringify({ success: false, error: 'Not executed: the user denied an earlier call in this batch and chose to stop the task.' }));
+                }
+                break;
+            }
             // User pressed send mid-tool-batch — inject placeholder results for ALL
             // remaining tool calls (including this one) and exit the loop. The pending
             // user message will be flushed below and the next iteration will run with it.
@@ -2296,6 +2329,7 @@ async function runAgent(overrideChatId) {
 
             if (!result) result = { success: false, error: 'Tool returned no result' };
             if (result.success === false) _answerCardOnlyTurn = false; // failed hook call → model gets a retry pass
+            if (result._denied && result.intent === 'stop') _userStopTurn = true;
             delete result._denied;
             var screenshotMsg = result._screenshotMessage;
             var screenshotMsgs = result._screenshotMessages;
@@ -2340,6 +2374,10 @@ async function runAgent(overrideChatId) {
         }
 
         if (isChatPaused(streamingChatId)) break;
+        // Option D: the user picked "Deny & stop task" — end the run now (the
+        // denial is recorded above); a user message injected mid-batch still
+        // gets its normal round-trip.
+        if (_userStopTurn && !_injectedDuringTools) break;
         // Answer-card-only turn: every tool call was set_chat_title / set_tldr /
         // set_links, all succeeded, and no user message arrived mid-turn — end
         // the run here; the results are recorded in the transcript but no extra

@@ -805,13 +805,36 @@ function _swSeedApprovalRow(chatId, row, _hydrated) {
 // (chat-inlined, see EVENTS_WITH_CHAT_INLINE) so EVERY panel dismisses its
 // card, drops its local resolver and repaints the row terminal. Late
 // verdicts never reach here — their pending entry is already gone.
-function _swSettleApprovalRow(chatId, toolCallId, status, allowed, _hydrated) {
+// Option D: build the gate verdict from the user's choice. With no note and no
+// intent the result is byte-identical to the historical shape/wording.
+function _swApprovalVerdict(displayName, allowed, userMessage, userIntent) {
+    var um = (typeof userMessage === 'string') ? userMessage.trim() : '';
+    if (allowed) {
+        var ok = { allowed: true };
+        if (um) ok.userMessage = um;
+        return ok;
+    }
+    var stop = userIntent === 'stop';
+    var base = displayName + ' was denied by the user. Stop this operation — don\'t retry it or work around it. Acknowledge the denial and ask the user how they\'d like to proceed.';
+    var err;
+    if (!um && !stop) err = base;
+    else if (stop) err = base + (um ? ' User\'s reason: "' + um + '"' : '') + ' The user chose to stop the task: end your turn now without further tool calls.';
+    else err = displayName + ' was denied by the user for this call. User\'s reason: "' + um + '". Follow the user\'s reason: do not repeat this exact call; you may try another way that respects it, or ask the user if it is unclear.';
+    var res = { allowed: false, error: err };
+    if (um) res.userMessage = um;
+    if (stop) res.userIntent = 'stop';
+    return res;
+}
+
+// extra: optional { userMessage, userIntent } (Option D approval note),
+// stamped on the row and carried in the event only when present.
+function _swSettleApprovalRow(chatId, toolCallId, status, allowed, _hydrated, extra) {
     if (!chatId || !toolCallId) return;
     var chat = chats[chatId];
     // C2-store B: hydrate a skeleton first so its pending row is flipped
     // (and persisted) rather than left 'pending' on disk.
     if (!_hydrated && _sw120IsMsgSkeleton(chat)
-        && _sw120HydrateThen(chatId, function() { _swSettleApprovalRow(chatId, toolCallId, status, allowed, true); })) return;
+        && _sw120HydrateThen(chatId, function() { _swSettleApprovalRow(chatId, toolCallId, status, allowed, true, extra); })) return;
     chat = chats[chatId];
     var row = null;
     if (chat && Array.isArray(chat.messages)) {
@@ -820,16 +843,26 @@ function _swSettleApprovalRow(chatId, toolCallId, status, allowed, _hydrated) {
             if (m && m.role === 'approval' && m.toolCallId === toolCallId) { row = m; break; }
         }
     }
+    var _hasExtra = !!(extra && (extra.userMessage || extra.userIntent));
     if (row && row.status === 'pending') {
         row.status = status || (allowed ? 'allowed' : 'denied');
+        if (_hasExtra) {
+            if (extra.userMessage) row.userMessage = extra.userMessage;
+            if (extra.userIntent) row.userIntent = extra.userIntent;
+        }
         if (typeof saveChatsToStorage === 'function') saveChatsToStorage();
     }
-    AgentEvents.emit('approvalSettled', {
+    var _evt = {
         chatId: chatId,
         toolCallId: toolCallId,
         status: (row && row.status !== 'pending' && row.status) || status || (allowed ? 'allowed' : 'denied'),
         allowed: !!allowed
-    });
+    };
+    if (_hasExtra) {
+        if (extra.userMessage) _evt.userMessage = extra.userMessage;
+        if (extra.userIntent) _evt.userIntent = extra.userIntent;
+    }
+    AgentEvents.emit('approvalSettled', _evt);
 }
 
 // "Allow for this chat": the SW self-applies the grant from the approval
@@ -1753,9 +1786,9 @@ if (typeof requestProgrammaticToolApproval !== 'function') {
                         break;
                     }
                     if (msg.status === 'allowed' || msg.status === 'session_allowed' || msg.status === 'always_allowed') {
-                        return Object.assign({ allowed: true }, baseResult);
+                        return Object.assign(_swApprovalVerdict(displayName, true, msg.userMessage, msg.userIntent), baseResult);
                     } else if (msg.status === 'denied') {
-                        return Object.assign({ allowed: false, error: displayName + ' was denied by the user. Stop this operation — don\'t retry it or work around it. Acknowledge the denial and ask the user how they\'d like to proceed.' }, baseResult);
+                        return Object.assign(_swApprovalVerdict(displayName, false, msg.userMessage, msg.userIntent), baseResult);
                     }
                     break;
                 }
@@ -1870,8 +1903,20 @@ if (typeof requestProgrammaticToolApproval !== 'function') {
             if (_subApprovalChat) {
                 try { SubAgents.onSubApprovalEvent(targetChatId, (approved && approved.allowed) ? 'approved' : (_apCancelled ? 'aborted' : 'denied'), { displayName: displayName }); } catch (eN2) {}
             }
+            // Option D: the verdict may carry the user's note / intent; fall
+            // back to the settled row (stamped by _swSettleApprovalRow).
+            var _apMsg = approved && approved.userMessage, _apIntent = approved && approved.userIntent;
+            if (!_apMsg && !_apIntent && toolCallId && chats[targetChatId] && Array.isArray(chats[targetChatId].messages)) {
+                var _apMsgs = chats[targetChatId].messages;
+                for (var _api = _apMsgs.length - 1; _api >= 0; _api--) {
+                    var _apRow = _apMsgs[_api];
+                    if (_apRow && _apRow.role === 'approval' && _apRow.toolCallId === toolCallId) {
+                        _apMsg = _apRow.userMessage; _apIntent = _apRow.userIntent; break;
+                    }
+                }
+            }
             if (approved && approved.allowed) {
-                return Object.assign({ allowed: true }, baseResult);
+                return Object.assign(_swApprovalVerdict(displayName, true, _apMsg, _apIntent), baseResult);
             }
             if (_apCancelled) {
                 return Object.assign({
@@ -1881,7 +1926,7 @@ if (typeof requestProgrammaticToolApproval !== 'function') {
                     error: displayName + ' approval request ' + (approved.expired ? 'expired' : 'was cancelled') + ' with no user response (' + (approved.cancelReason || 'no reason') + '). This is not a user denial — the user never saw the prompt; you may ask again / retry the call if it is still relevant.'
                 }, baseResult);
             }
-            return Object.assign({ allowed: false, error: displayName + ' was denied by the user. Stop this operation — don\'t retry it or work around it. Acknowledge the denial and ask the user how they\'d like to proceed.' }, baseResult);
+            return Object.assign(_swApprovalVerdict(displayName, false, _apMsg, _apIntent), baseResult);
         } catch (e) {
             // RES-6: prompt aborted (panel disconnect etc.) — not a user verdict;
             // just release the pending-approval episode counter.

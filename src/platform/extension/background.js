@@ -4534,7 +4534,7 @@ function _claudeOAuthErrorCode(text) {
         var ident = code ? /^[A-Za-z_][\w.]{0,59}/.exec(String(code)) : null;
         if (ident && ident[0] !== 'sk') return ident[0];
     } catch (e) {}
-    var m = /\b(invalid_grant|invalid_client|invalid_request|unauthorized_client)\b/.exec(String(text || ''));
+    var m = /\b(invalid_grant|invalid_client|invalid_request|invalid_scope|unauthorized_client)\b/.exec(String(text || ''));
     return m ? m[1] : null;
 }
 
@@ -4665,15 +4665,19 @@ async function startClaudeOAuth(epoch) {
     return await saveOAuthCreds(await tokRes.json(), undefined, epoch);
 }
 
-async function refreshClaudeToken(refreshToken) {
+// `scope` mirrors the official CLI refresh body (grant_type, refresh_token,
+// client_id, scope); omitted when falsy (the no-scope retry below).
+async function refreshClaudeToken(refreshToken, scope) {
+    var reqBody = {
+        grant_type: 'refresh_token',
+        client_id: CLAUDE_OAUTH.clientId,
+        refresh_token: refreshToken
+    };
+    if (scope) reqBody.scope = scope;
     var res = await _claudeOAuthFetch(CLAUDE_OAUTH.apiHost + '/v1/oauth/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: JSON.stringify({
-            grant_type: 'refresh_token',
-            client_id: CLAUDE_OAUTH.clientId,
-            refresh_token: refreshToken
-        })
+        body: JSON.stringify(reqBody)
     }, 'Claude token refresh');
     if (!res.ok) {
         var errText = await res.text();
@@ -4685,6 +4689,48 @@ async function refreshClaudeToken(refreshToken) {
         throw rErr;
     }
     return await res.json();
+}
+
+// The scope to send on refresh: the one the server granted (stored from the
+// token response), else the scope we asked for at authorize. Never more than
+// the original grant - a wider scope can be rejected with invalid_scope.
+// null when a past refresh had the scope rejected (creds.noRefreshScope).
+function _claudeRefreshScope(creds) {
+    if (creds && creds.noRefreshScope) return null;
+    return (creds && typeof creds.scope === 'string' && creds.scope.trim()) ? creds.scope.trim() : CLAUDE_OAUTH.scopes;
+}
+
+// refreshClaudeToken with two safety nets. (1) A network error/timeout (no HTTP
+// status) is retried ONCE with the same refresh token: if the server did rotate
+// it, reusing a rotated token gets invalid_grant but does not revoke the family
+// (the REFRESH-LOSS marker stays valid - same token, same fingerprint). (2) A
+// 400 invalid_scope/invalid_request(_error) on a refresh WITH scope is retried
+// once without scope (an HTTP rejection did not consume the token); then
+// out.scopeRejected is set so the caller does not re-save that scope. A logout
+// between attempts fences the retry.
+async function _claudeRefreshWithRetry(refreshToken, scope, epoch, out) {
+    async function attempt(sc) {
+        try { return await refreshClaudeToken(refreshToken, sc); }
+        catch (e) {
+            if (e && typeof e.status === 'number') throw e;
+            if (typeof epoch === 'number' && epoch !== claudeOAuthEpoch) throw _claudeOAuthStaleError();
+            if (_claudeOAuthQuiescing()) throw _claudeOAuthQuiescingError();
+            console.warn('[Claude OAuth] refresh got no reply, retrying once: ' + _redactClaudeOAuthError(e));
+            return await refreshClaudeToken(refreshToken, sc);
+        }
+    }
+    try { return await attempt(scope); }
+    catch (e) {
+        if (scope && e && e.status === 400 && (e.errorCode === 'invalid_scope' || e.errorCode === 'invalid_request' || e.errorCode === 'invalid_request_error')) {
+            if (typeof epoch === 'number' && epoch !== claudeOAuthEpoch) throw _claudeOAuthStaleError();
+            if (_claudeOAuthQuiescing()) throw _claudeOAuthQuiescingError();
+            console.warn('[Claude OAuth] refresh rejected the scope (' + e.errorCode + '), retrying without scope');
+            var data = await attempt(null);
+            if (out) out.scopeRejected = true;
+            return data;
+        }
+        throw e;
+    }
 }
 
 function readStoredClaudeOAuth() {
@@ -4787,9 +4833,39 @@ async function _renewClaudeTokenOnce(oauth, epoch, info) {
             await _claudeStorageWrite('remove', 'claudeOAuthRefreshPending');
             throw _claudeOAuthStaleError();
         }
+        var loginSeq = claudeOAuthLoginSeq;
         try {
-            var tokenData = await refreshClaudeToken(cur.refreshToken);
-            var refreshed = await saveOAuthCreds(tokenData, cur.refreshToken, epoch);
+            var sentScope = _claudeRefreshScope(cur), retryOut = {};
+            var tokenData = await _claudeRefreshWithRetry(cur.refreshToken, sentScope, epoch, retryOut);
+            // A logout during the fetch fences every outcome (incl. the
+            // superseded return below); the marker stays (token fate unknown).
+            if (typeof epoch === 'number' && epoch !== claudeOAuthEpoch) throw _claudeOAuthStaleError();
+            // Refreshed without scope (rejected now, or flagged earlier): never
+            // re-save the rejected scope - keep the reply's, else flag no-scope.
+            var noScope = !!retryOut.scopeRejected || !sentScope;
+            // RACE: a browser sign-in (outside this single-flight slot) may have
+            // saved NEW creds while this refresh of the OLD token was in flight.
+            // Never overwrite them: drop the refreshed result, keep the login's.
+            // Only creds that really came from a newer sign-in win (access token
+            // present, different refresh token). A sign-in whose save failed
+            // leaves the OLD creds - then ours (the rotated token) must be saved,
+            // or the dead old token forces a re-login. A seq bump means a
+            // sign-in save was issued: re-read (ordered after its storage.set)
+            // until the seq is stable at the synchronous point before our save.
+            var stored = await readStoredClaudeOAuth();
+            for (var rr = 0; ; rr++) {
+                if (stored && stored.accessToken && stored.refreshToken && stored.refreshToken !== cur.refreshToken) {
+                    await _claudeStorageWrite('remove', 'claudeOAuthRefreshPending');
+                    console.info('[Claude OAuth] a sign-in replaced the creds during the refresh; keeping the sign-in');
+                    info.path = 'superseded';
+                    return stored;
+                }
+                if (claudeOAuthLoginSeq === loginSeq || rr >= 3) break;
+                loginSeq = claudeOAuthLoginSeq;
+                stored = await readStoredClaudeOAuth();
+            }
+            // Synchronous from the check above to saveOAuthCreds' storage.set.
+            var refreshed = await saveOAuthCreds(tokenData, cur.refreshToken, epoch, noScope ? null : cur.scope, noScope);
             await _claudeStorageWrite('remove', 'claudeOAuthRefreshPending');
             info.path = 'refresh';
             return refreshed;
@@ -4797,7 +4873,8 @@ async function _renewClaudeTokenOnce(oauth, epoch, info) {
             // TA4-3: fenced by a logout - a cookie re-auth would be dropped too.
             // A storage failure would also fail the cookie re-auth's save, and
             // burn a cookie authorize for nothing - surface it as is.
-            if (e && (e.claudeOAuthStale || e.claudeOAuthSaveFailed)) throw e;
+            // A reload quiesce refusing a retry is no refresh failure either.
+            if (e && (e.claudeOAuthStale || e.claudeOAuthSaveFailed || e.claudeOAuthQuiescing)) throw e;
             refreshErr = e;
             refreshRec = _classifyClaudeRefreshFailure(e, leftover, fingerprint);
             console.warn('[Claude OAuth] refresh failed (' + refreshRec.cause + '), falling back to cookie authorize: ' + _redactClaudeOAuthError(e));
@@ -4821,13 +4898,17 @@ async function _renewClaudeTokenOnce(oauth, epoch, info) {
             e2.message += _claudeRefreshCauseSuffix(refreshRec);
             e2.claudeRefreshCause = refreshRec.cause;
         } else if (refreshErr && e2 && !e2.claudeOAuthStale && !e2.claudeSessionStale && !e2.claudeInteractiveRequired && e2.message) {
-            e2.message += ' (refresh token also rejected: ' + String(refreshErr.message || refreshErr).slice(0, 200) + ')';
+            e2.message += ' (refresh token also rejected: ' + _redactClaudeOAuthError(refreshErr) + ')';
+            if (refreshRec) { e2.message += _claudeRefreshCauseSuffix(refreshRec); e2.claudeRefreshCause = refreshRec.cause; }
         }
         throw e2;
     }
 }
 
-async function saveOAuthCreds(tokenData, existingRefresh, epoch) {
+// existingScope: kept when the response carries no `scope` (refresh replies).
+// noRefreshScope: the refresh ran without scope; with no reply scope, flag the
+// creds so later refreshes skip scope directly.
+async function saveOAuthCreds(tokenData, existingRefresh, epoch, existingScope, noRefreshScope) {
     if (typeof epoch === 'number' && epoch !== claudeOAuthEpoch) {
         // TA4-3: the user logged out after this login/renew started - drop it
         // (no storage write, no broadcast).
@@ -4846,6 +4927,11 @@ async function saveOAuthCreds(tokenData, existingRefresh, epoch) {
         refreshToken: tokenData.refresh_token || existingRefresh,
         expiresAt: Date.now() + expiresIn * 1000
     };
+    // Granted scope (no token text), sent back on refresh like the CLI does.
+    var grantedScope = (typeof tokenData.scope === 'string' && tokenData.scope.trim()) ? tokenData.scope.trim()
+        : ((typeof existingScope === 'string' && existingScope.trim()) ? existingScope.trim() : null);
+    if (grantedScope) creds.scope = grantedScope;
+    else if (noRefreshScope) creds.noRefreshScope = true;
     // Persist BEFORE broadcasting: the old refresh token is already dead
     // server-side, so losing the rotated one would force a cookie re-auth.
     try { await chrome.storage.local.set({ claudeOAuth: creds }); }
@@ -4872,6 +4958,8 @@ async function saveOAuthCreds(tokenData, existingRefresh, epoch) {
 var CLAUDE_BROWSER_OAUTH_PENDING_KEY = 'claudeBrowserOAuthPending';
 var CLAUDE_BROWSER_OAUTH_TTL_MS = 5 * 60 * 1000;
 var claudeBrowserOAuthGeneration = 0;
+// Bumped right before a browser sign-in saves creds (see _renewClaudeTokenOnce).
+var claudeOAuthLoginSeq = 0;
 var claudeBrowserOAuthStartInFlight = null;
 var claudeBrowserOAuthExchange = null;
 var claudeBrowserOAuthStorageQueue = Promise.resolve();
@@ -5184,6 +5272,9 @@ async function _claudeHandleBrowserCallback(tabId, url, manualInput) {
             signal
         );
         _claudeAssertBrowserGeneration(generation, claim.claimEpoch, signal);
+        // RACE: tells an in-flight renewal of the OLD token not to overwrite
+        // these creds (checked synchronously before its save).
+        claudeOAuthLoginSeq++;
         var creds = await saveOAuthCreds(tokenData, undefined, claim.claimEpoch);
         claudeRenewLastFailure = null;
         chrome.storage.local.remove('claudeAutoLoginFailedFor');

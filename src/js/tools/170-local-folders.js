@@ -9,10 +9,16 @@
 //     OPFS sub-directory 'agent-files' — always readwrite, needs no grant, and
 //     is where the agent (and the user, via Settings upload) drop files.
 //   - user-connected LOCAL folders: FileSystemDirectoryHandles picked with
-//     showDirectoryPicker, persisted in the settings store row
-//     'connectedFolders' = [{id, label, access: 'read'|'readwrite', handle,
-//     addedAt}] (same persist-first pattern as the deploy folder,
-//     core/130-indexeddb.js _readDeployDirRow / setDeployDirHandle).
+//     showDirectoryPicker. Only the handle + metadata is stored — the folder
+//     is NEVER cloned/copied/indexed; ls/read/grep go through the handle on
+//     demand. Each folder is its own settings-store row
+//     'connectedFolder:<id>' = {id, label, access: 'read'|'readwrite', handle,
+//     addedAt}, so adding/updating one folder serializes exactly one handle and
+//     a stale/unserializable handle of another folder can never abort the
+//     write (Chrome aborts the whole put with "Failed to write blobs").
+//     The legacy single row 'connectedFolders' = [entry…] is still READ
+//     (merged; per-folder rows win by id) and only rewritten on removal
+//     (fallback: tombstone row 'connectedFoldersRemoved' = [id…]).
 //
 // The row is RE-READ on every call (no cache) so a folder added/removed in
 // the panel realm is seen by the SW realm immediately.
@@ -88,6 +94,8 @@ function lfIsApiUnavailableError(err) {
 function lfShouldRouteToPanel(err, ctx) {
     ctx = ctx || {};
     if (!ctx.inServiceWorker || ctx.alreadyRouted || !LF_PANEL_FALLBACK_ACTIONS[ctx.action]) return false;
+    // Session-only folders (persist failed) live in the panel realm's memory only.
+    if (err && err.unknownFolder) return true;
     return lfIsApiUnavailableError(err);
 }
 // SW side, after the panel ran a fallback: re-register a binary read's bytes
@@ -126,33 +134,186 @@ function _lfSegs(p) { var n = lfNormalizePath(p); return n ? n.split('/') : []; 
 function _lfExt(name) { var m = /\.([^./]+)$/.exec(name || ''); return m ? m[1].toLowerCase() : ''; }
 function lfGuessMime(name) { return LF_MIME[_lfExt(name)] || 'application/octet-stream'; }
 
-// ─── registry (settings store row) ──────────────────────────────────
-async function _lfReadRow() {
-    if (_lfDeps.readRow) return (await _lfDeps.readRow()) || [];
-    var database = await openDatabase();
-    var request = database.transaction([settingsStoreName], 'readonly').objectStore(settingsStoreName).get(LOCAL_FOLDERS_SETTINGS_KEY);
-    var result = await new Promise(function(resolve, reject) {
+// ─── registry (settings store rows) ─────────────────────────────────
+var LF_ENTRY_KEY_PREFIX = 'connectedFolder:';
+var LF_REMOVED_KEY = 'connectedFoldersRemoved';
+function _lfEntryKey(id) { return LF_ENTRY_KEY_PREFIX + id; }
+function _lfReq(request, what) {
+    return new Promise(function(resolve, reject) {
         request.onsuccess = function() { resolve(request.result); };
-        request.onerror = function() { reject(request.error || new Error('connectedFolders read failed')); };
+        request.onerror = function() { reject(request.error || new Error(what + ' failed')); };
     });
-    var v = result && result.value;
-    return Array.isArray(v) ? v : [];
 }
-// Persist FIRST (withStore rejects on a failed commit) — see setDeployDirHandle.
-async function _lfWriteRow(list) {
-    if (_lfDeps.writeRow) return _lfDeps.writeRow(list);
-    await withStore([settingsStoreName], 'readwrite', function(tx) {
-        tx.objectStore(settingsStoreName).put({ key: LOCAL_FOLDERS_SETTINGS_KEY, value: list });
+// Pure: legacy list + per-folder rows + tombstones -> registry (per-folder wins by id,
+// tombstoned legacy ids dropped, ordered by addedAt).
+function _lfMergeRows(legacy, perFolder, removed) {
+    var gone = {}, byId = {}, order = [];
+    (Array.isArray(removed) ? removed : []).forEach(function(id) { gone[id] = 1; });
+    (Array.isArray(legacy) ? legacy : []).forEach(function(r) {
+        if (!r || !r.id || gone[r.id] || byId[r.id]) return;
+        byId[r.id] = r; order.push(r.id);
     });
+    (Array.isArray(perFolder) ? perFolder : []).forEach(function(r) {
+        if (!r || !r.id) return;
+        if (!byId[r.id]) order.push(r.id);
+        byId[r.id] = r;
+    });
+    return order.map(function(id) { return byId[id]; }).sort(function(a, b) { return (a.addedAt || 0) - (b.addedAt || 0); });
+}
+// Each registry read is bounded: a get that never settles (or a stored value that
+// won't deserialize) must not hide the other folders.
+var LF_REGISTRY_READ_TIMEOUT_MS = 2000;
+function _lfTimed(p, ms, what) {
+    return new Promise(function(resolve, reject) {
+        var done = false;
+        var timer = setTimeout(function() { if (!done) { done = true; reject(_lfErr(what + ' timed out after ' + ms + 'ms', 'TIMEOUT')); } }, ms);
+        Promise.resolve(p).then(function(v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+            function(e) { if (!done) { done = true; clearTimeout(timer); reject(e); } });
+    });
+}
+function _lfLogReadFail(what, e) {
+    try { console.warn('[local_folder] skipped ' + what + ': ' + ((e && (e.name ? e.name + ': ' : '') + e.message) || e)); } catch (x) {}
+}
+// Every part is read independently (own transaction, own timeout); a failed part
+// reads as empty and is flagged in `failed` (allSettled-style).
+async function _lfReadRaw() {
+    var ms = _lfDeps.readTimeoutMs || LF_REGISTRY_READ_TIMEOUT_MS;
+    var out = { legacy: [], perFolder: [], removed: [], failed: {} };
+    var database;
+    try { database = await _lfTimed(openDatabase(), ms, 'settings database open'); }
+    catch (e) { _lfLogReadFail('connected-folder registry', e); out.failed.all = true; return out; }
+    function req(what, fn) {
+        var p;
+        try { p = _lfReq(fn(database.transaction([settingsStoreName], 'readonly').objectStore(settingsStoreName)), what); }
+        catch (e) { p = Promise.reject(e); }
+        return _lfTimed(p, ms, what);
+    }
+    var range = IDBKeyRange.bound(LF_ENTRY_KEY_PREFIX, LF_ENTRY_KEY_PREFIX + '\uffff');
+    var parts = await Promise.all([
+        req('connectedFolders read', function(st) { return st.get(LOCAL_FOLDERS_SETTINGS_KEY); }).then(function(v) { return { ok: v }; }, function(e) { return { err: e }; }),
+        req('connectedFolder keys read', function(st) { return st.getAllKeys(range); }).then(function(keys) {
+            return Promise.all((keys || []).map(function(k) {
+                return req(String(k) + ' read', function(st) { return st.get(k); }).then(function(row) { return row && row.value; }, function(e) {
+                    _lfLogReadFail(String(k), e); out.failed[k] = true; return null;
+                });
+            }));
+        }).then(function(v) { return { ok: v }; }, function(e) { return { err: e }; }),
+        req('connectedFoldersRemoved read', function(st) { return st.get(LF_REMOVED_KEY); }).then(function(v) { return { ok: v }; }, function(e) { return { err: e }; })
+    ]);
+    if (parts[0].err) { _lfLogReadFail(LOCAL_FOLDERS_SETTINGS_KEY, parts[0].err); out.failed.legacy = true; }
+    else if (parts[0].ok && Array.isArray(parts[0].ok.value)) out.legacy = parts[0].ok.value;
+    if (parts[1].err) { _lfLogReadFail('connectedFolder:* keys', parts[1].err); out.failed.perFolder = true; }
+    else out.perFolder = (parts[1].ok || []).filter(Boolean);
+    if (parts[2].err) { _lfLogReadFail(LF_REMOVED_KEY, parts[2].err); out.failed.removed = true; }
+    else if (parts[2].ok && Array.isArray(parts[2].ok.value)) out.removed = parts[2].ok.value;
+    return out;
+}
+// ─── session-only folders ───────────────────────────────────────────
+// A connect whose IndexedDB persist failed (e.g. "Failed to write blobs" for any
+// handle in this profile) still works for this session: the entry (handle +
+// metadata) is kept in memory in THIS realm only. Merged into every registry read.
+var _lfSessionEntries = {};
+function _lfIsSession(id) { return !!(id && Object.prototype.hasOwnProperty.call(_lfSessionEntries, id)); }
+function _lfWithSession(rows) {
+    var have = {}, out = (rows || []).filter(function(r) { return r && r.id; });
+    out.forEach(function(r) { have[r.id] = 1; });
+    Object.keys(_lfSessionEntries).forEach(function(id) { if (!have[id]) out.push(_lfSessionEntries[id]); });
+    return out.sort(function(a, b) { return (a.addedAt || 0) - (b.addedAt || 0); });
+}
+async function _lfReadStoredRows() {
+    if (_lfDeps.readRow) return (await _lfDeps.readRow()) || [];
+    var raw = await _lfReadRaw();
+    return _lfMergeRows(raw.legacy, raw.perFolder, raw.removed);
+}
+async function _lfReadRow() {
+    var stored;
+    try { stored = await _lfReadStoredRows(); }
+    catch (e) { _lfLogReadFail('connected-folder registry', e); stored = []; }
+    return _lfWithSession(stored);
+}
+// Pure: actionable message for a failed registry write. Chrome reports a handle
+// it cannot serialize into IndexedDB (or a storage/quota failure) as
+// UnknownError "Failed to write blobs" — useless to the user on its own.
+function lfPersistErrorMessage(e) {
+    var raw = String((e && e.message) || e || 'unknown error').replace(/\.$/, '');
+    var name = (e && e.name) || '';
+    var quota = name === 'QuotaExceededError' || /quota/i.test(raw);
+    var hint = quota
+        ? 'Browser storage is full — free disk space or clear unused chats/workspaces, then try again.'
+        : 'The browser could not store the folder handle. Pick the folder again with Browse…; if it keeps failing, free disk space, remove connected folders that no longer exist, or restart Chrome.';
+    return 'Could not save the folder connection (' + raw + (name && name !== 'Error' ? ', ' + name : '') + '). ' + hint;
+}
+function _lfPersistErr(e) {
+    var err = _lfErr(lfPersistErrorMessage(e), 'PERSIST_FAILED');
+    err.cause = e;
+    return err;
+}
+// Persist ONE folder (withStore rejects on a failed commit). Writes a single handle,
+// so a bad handle of another folder cannot block it.
+async function _lfPutEntry(entry) {
+    try {
+        if (_lfDeps.putEntry) return await _lfDeps.putEntry(entry);
+        if (_lfDeps.writeRow) {
+            var rows = await _lfReadStoredRows(), idx = rows.findIndex(function(r) { return r.id === entry.id; });
+            var next = rows.slice();
+            if (idx < 0) next.push(entry); else next[idx] = entry;
+            return await _lfDeps.writeRow(next);
+        }
+        await withStore([settingsStoreName], 'readwrite', function(tx) {
+            tx.objectStore(settingsStoreName).put({ key: _lfEntryKey(entry.id), value: entry });
+        });
+    } catch (e) { throw _lfPersistErr(e); }
+}
+async function _lfRemoveEntry(id) {
+    if (_lfDeps.removeEntry) return _lfDeps.removeEntry(id);
+    if (_lfDeps.writeRow) {
+        var rows = await _lfReadStoredRows();
+        return _lfDeps.writeRow(rows.filter(function(r) { return r.id !== id; }));
+    }
+    await withStore([settingsStoreName], 'readwrite', function(tx) { tx.objectStore(settingsStoreName).delete(_lfEntryKey(id)); });
+    var raw = await _lfReadRaw();
+    // Legacy row unreadable: tombstone the id (it may live there).
+    if (!raw.failed.legacy && !raw.legacy.some(function(r) { return r && r.id === id; })) return;
+    var rest = raw.legacy.filter(function(r) { return r && r.id !== id; });
+    try {
+        if (raw.failed.legacy) throw _lfErr('legacy row unreadable', 'READ_FAILED');
+        // Rewriting the legacy row re-serializes its other handles; if one is bad
+        // the put aborts — then tombstone the id instead (plain strings never fail).
+        await withStore([settingsStoreName], 'readwrite', function(tx) {
+            var st = tx.objectStore(settingsStoreName);
+            if (rest.length) st.put({ key: LOCAL_FOLDERS_SETTINGS_KEY, value: rest });
+            else st.delete(LOCAL_FOLDERS_SETTINGS_KEY);
+        });
+    } catch (e) {
+        var removed = raw.removed.indexOf(id) === -1 ? raw.removed.concat([id]) : raw.removed;
+        try {
+            await withStore([settingsStoreName], 'readwrite', function(tx) { tx.objectStore(settingsStoreName).put({ key: LF_REMOVED_KEY, value: removed }); });
+        } catch (e2) { throw _lfPersistErr(e2); }
+    }
 }
 function _lfMode(access) { return access === 'readwrite' ? 'readwrite' : 'read'; }
 // mode (optional) overrides the folder's access-derived mode: 'read' for
 // ls/read/grep/source reads, 'readwrite' for write/mkdir/delete.
+// queryPermission can stay pending forever on a stored handle (observed live: listLocalFolders
+// never settled, so the Documents Sources rail stayed on "Loading…"); after this many ms the
+// passive query reads as 'prompt' (re-grant offered) instead of blocking every caller.
+var LF_PERMISSION_QUERY_TIMEOUT_MS = 3000;
+function _lfQueryPermissionTimed(handle, mode) {
+    return new Promise(function(resolve, reject) {
+        var done = false;
+        var timer = setTimeout(function() { if (!done) { done = true; resolve('prompt'); } }, LF_PERMISSION_QUERY_TIMEOUT_MS);
+        Promise.resolve().then(function() { return handle.queryPermission(mode); }).then(function(v) {
+            if (!done) { done = true; clearTimeout(timer); resolve(v); }
+        }, function(e) {
+            if (!done) { done = true; clearTimeout(timer); reject(e); }
+        });
+    });
+}
 async function _lfPermissionOf(handle, access, interactive, mode) {
     if (!handle || typeof handle.queryPermission !== 'function') return 'none';
     mode = { mode: (mode === 'read' || mode === 'readwrite') ? mode : _lfMode(access) };
     var p;
-    try { p = await handle.queryPermission(mode); } catch (e) { if (interactive === 'strict' && lfInServiceWorker() && lfIsApiUnavailableError(e)) throw e; p = 'denied'; }
+    try { p = await _lfQueryPermissionTimed(handle, mode); } catch (e) { if (interactive === 'strict' && lfInServiceWorker() && lfIsApiUnavailableError(e)) throw e; p = 'denied'; }
     if (p === 'prompt' && interactive === true && typeof handle.requestPermission === 'function') {
         try { p = await handle.requestPermission(mode); } catch (e) { p = 'denied'; }
     }
@@ -162,13 +323,15 @@ function _lfVirtualEntry() {
     return { id: LOCAL_FOLDER_VIRTUAL_ID, label: LOCAL_FOLDER_VIRTUAL_LABEL, access: 'readwrite', kind: 'virtual', name: LOCAL_FOLDER_OPFS_DIR, permission: 'granted', addedAt: 0 };
 }
 function _lfPublic(e, permission) {
-    return { id: e.id, label: e.label, access: e.access, kind: 'local', name: (e.handle && e.handle.name) || e.label, permission: permission, addedAt: e.addedAt || 0 };
+    var out = { id: e.id, label: e.label, access: e.access, kind: 'local', name: (e.handle && e.handle.name) || e.label, permission: permission, addedAt: e.addedAt || 0 };
+    if (_lfIsSession(e.id)) out.persisted = false; // connected for this session only
+    return out;
 }
 async function listLocalFolders() {
     var rows = await _lfReadRow();
-    var out = [_lfVirtualEntry()];
-    for (var i = 0; i < rows.length; i++) out.push(_lfPublic(rows[i], await _lfPermissionOf(rows[i].handle, rows[i].access, false)));
-    return out;
+    // Parallel: N hung handles cost one permission timeout, not N.
+    var perms = await Promise.all(rows.map(function(r) { return _lfPermissionOf(r.handle, r.access, false); }));
+    return [_lfVirtualEntry()].concat(rows.map(function(r, i) { return _lfPublic(r, perms[i]); }));
 }
 function _lfValidAccess(access) {
     if (access !== 'read' && access !== 'readwrite') throw _lfErr('access must be "read" or "readwrite"', 'BAD_ACCESS');
@@ -178,7 +341,7 @@ async function addLocalFolder(handle, opts) {
     opts = opts || {};
     if (!handle || handle.kind !== 'directory') throw _lfErr('addLocalFolder needs a directory handle', 'BAD_HANDLE');
     var access = _lfValidAccess(opts.access || 'read');
-    var rows = await _lfReadRow();
+    // No registry read here: an unreadable/stale existing entry must not block adding.
     var entry = {
         id: 'lf_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         label: String(opts.label || handle.name || 'Folder').trim() || 'Folder',
@@ -186,8 +349,18 @@ async function addLocalFolder(handle, opts) {
         handle: handle,
         addedAt: Date.now()
     };
-    await _lfWriteRow(rows.concat([entry]));
-    return _lfPublic(entry, await _lfPermissionOf(handle, access, false));
+    // Only the handle + metadata — the folder's files are never copied.
+    var persistErr = null;
+    try { await _lfPutEntry(entry); }
+    catch (e) {
+        // The browser can't remember the handle: keep it for this session instead of failing.
+        persistErr = e;
+        _lfSessionEntries[entry.id] = entry;
+        _lfLogReadFail('persisting folder "' + entry.label + '" (connected for this session only)', (e && e.cause) || e);
+    }
+    var pub = _lfPublic(entry, await _lfPermissionOf(handle, access, false));
+    if (persistErr) { pub.persisted = false; pub.persistError = (persistErr && persistErr.message) || String(persistErr); }
+    return pub;
 }
 async function updateLocalFolder(id, patch) {
     if (id === LOCAL_FOLDER_VIRTUAL_ID) throw _lfErr('The built-in Agent Files folder cannot be changed', 'VIRTUAL_READONLY_CONFIG');
@@ -198,17 +371,17 @@ async function updateLocalFolder(id, patch) {
     var e = Object.assign({}, rows[idx]);
     if (patch.access != null) e.access = _lfValidAccess(patch.access);
     if (patch.label != null && String(patch.label).trim()) e.label = String(patch.label).trim();
-    var next = rows.slice(); next[idx] = e;
-    await _lfWriteRow(next);
+    if (_lfIsSession(id)) _lfSessionEntries[id] = e; // never persisted: stays in memory
+    else await _lfPutEntry(e);
     return _lfPublic(e, await _lfPermissionOf(e.handle, e.access, false));
 }
 function setLocalFolderAccess(id, access) { return updateLocalFolder(id, { access: access }); }
 async function removeLocalFolder(id) {
     if (id === LOCAL_FOLDER_VIRTUAL_ID) throw _lfErr('The built-in Agent Files folder cannot be removed', 'VIRTUAL_READONLY_CONFIG');
     var rows = await _lfReadRow();
-    var next = rows.filter(function(r) { return r.id !== id; });
-    if (next.length === rows.length) throw _lfErr('Unknown folder "' + id + '"', 'NOT_FOUND');
-    await _lfWriteRow(next);
+    if (!rows.some(function(r) { return r.id === id; })) throw _lfErr('Unknown folder "' + id + '"', 'NOT_FOUND');
+    if (_lfIsSession(id)) { delete _lfSessionEntries[id]; return true; }
+    await _lfRemoveEntry(id);
     return true;
 }
 async function _lfFindRow(ref) {
@@ -267,7 +440,11 @@ async function lfResolveFolder(ref, mode) {
         return { entry: _lfVirtualEntry(), root: await _lfOpfsDir() };
     }
     var r = await _lfFindRow(String(ref));
-    if (!r) throw _lfErr('Unknown folder "' + ref + '". Use local_folder {action:"list"} to see connected folders.', 'NOT_FOUND');
+    if (!r) {
+        var nf = _lfErr('Unknown folder "' + ref + '". Use local_folder {action:"list"} to see connected folders.', 'NOT_FOUND');
+        nf.unknownFolder = true; // SW: may be a session-only folder of the panel realm
+        throw nf;
+    }
     // Access setting FIRST: a READ-ONLY folder refuses writes before any
     // permission query (else a lapsed grant surfaces PERMISSION_REQUIRED).
     if (mode === 'readwrite') _lfAssertWritable(r);
@@ -856,7 +1033,7 @@ async function executeLocalFolder(args, options) {
     } catch (e) {
         var msg = (e && e.message) || String(e);
         if (lfShouldRouteToPanel(e, { inServiceWorker: lfInServiceWorker(), action: action, alreadyRouted: !!args._lf_panel_fallback })) {
-            return { success: false, _route_to_panel: true, code: (e && e.code) || (e && e.name) || 'SW_UNSUPPORTED', error: 'local_folder ' + action + ' is not supported in the service worker (' + msg + ').' };
+            return { success: false, _route_to_panel: true, code: (e && e.code) || (e && e.name) || 'SW_UNSUPPORTED', error: e && e.unknownFolder ? msg + ' (Folders connected for this session only are reachable from the side panel.)' : 'local_folder ' + action + ' is not supported in the service worker (' + msg + ').' };
         }
         return { success: false, error: msg, code: (e && e.code) || undefined };
     }

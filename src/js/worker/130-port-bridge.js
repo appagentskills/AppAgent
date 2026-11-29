@@ -1522,14 +1522,30 @@ function _handlePanelMessage(port, msg) {
             // late verdict from another panel resolves nothing AND skips the
             // settle broadcast below (clean no-op, like exec-tool dups).
             var _abEntry = _pendingUIToolCalls[msg.approvalRequestId];
+            // Option D: optional user note / intent attached to the verdict.
+            var _abExtra = null;
+            if (typeof msg.userMessage === 'string' && msg.userMessage) {
+                _abExtra = { userMessage: msg.userMessage.slice(0, 4000) };
+            }
+            if (msg.userIntent === 'stop' && !msg.allowed) {
+                _abExtra = _abExtra || {};
+                _abExtra.userIntent = 'stop';
+            }
+            var _abVerdict = { allowed: !!msg.allowed };
+            if (_abExtra) {
+                if (_abExtra.userMessage) _abVerdict.userMessage = _abExtra.userMessage;
+                if (_abExtra.userIntent) _abVerdict.userIntent = _abExtra.userIntent;
+            }
             resolvePendingUIToolCall(msg.approvalRequestId,
-                { allowed: !!msg.allowed }, msg.error || null);
+                _abVerdict, msg.error || null);
             if (_abEntry && _abEntry.isApproval && typeof _swSettleApprovalRow === 'function') {
                 _swSettleApprovalRow(
                     msg.chatId || _abEntry.chatId,
                     msg.toolCallId || _abEntry.toolCallId,
                     msg.status || null,
-                    !!msg.allowed);
+                    !!msg.allowed,
+                    undefined,
+                    _abExtra);
                 // "Allow for this chat": self-apply the grant from the verdict
                 // (root chat + permission key), persist, rebroadcast, and
                 // auto-resolve same-root/same-key sibling prompts — see

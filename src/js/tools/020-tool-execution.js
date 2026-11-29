@@ -1574,7 +1574,28 @@ function _slowFetchDispatch(name, args, messageIndex, options) {
     return outer;
 }
 
+// Option D: "Allow with message…" — attach the user's note to the result the
+// model sees. Only an approved verdict carrying userMessage does anything; a
+// plain approval (or none) returns the result object untouched.
+function _attachApprovalUserNote(result, note) {
+    if (!note || !result || typeof result !== 'object' || Array.isArray(result)) return result;
+    if (result.user_note === undefined) result.user_note = note;
+    return result;
+}
+
 async function executeTool(name, args, messageIndex, options) {
+    var _apNoteBox = { note: null };
+    var _apPrevHook = options && options._onApprovalSettled;
+    options = Object.assign({}, options || {}, {
+        _onApprovalSettled: function(ap) {
+            if (ap && ap.allowed && ap.userMessage) _apNoteBox.note = ap.userMessage;
+            if (typeof _apPrevHook === 'function') _apPrevHook(ap);
+        }
+    });
+    return _attachApprovalUserNote(await _executeToolOuter(name, args, messageIndex, options), _apNoteBox.note);
+}
+
+async function _executeToolOuter(name, args, messageIndex, options) {
     // Record inner-sandbox activity FIRST so the js_eval watchdogs see it
     // even if this call later parks on an approval or a slow network call.
     if (options && options.fromSandbox) {
@@ -1658,6 +1679,9 @@ async function _executeToolInner(name, args, messageIndex, options) {
     if (!approval.allowed) {
         var _deniedRes = { success: false, error: approval.error, _denied: true };
         if (approval.code) _deniedRes.code = approval.code;
+        // Option D: the user's reason / "Deny & stop task" intent.
+        if (approval.userMessage) _deniedRes.user_message = approval.userMessage;
+        if (approval.userIntent) _deniedRes.intent = approval.userIntent;
         return _deniedRes;
     }
 
