@@ -87,6 +87,119 @@ function applyUsageEstimates(reqMetrics, requestBody, content, thinking, toolCal
     return reqMetrics;
 }
 
+function nativeChatProtocol(provider) {
+    if (!provider || provider.isClaudeOAuth || provider.isChatGPTOAuth) return '';
+    try {
+        var url = new URL(provider.endpoint);
+        if (!/^https?:$/.test(url.protocol)) return '';
+        if (typeof OPENAI_URL_KEEP_HOSTS !== 'undefined' && OPENAI_URL_KEEP_HOSTS.test(url.hostname)) return '';
+        var route = /\/v1\/(messages|responses)\/*$/.exec(url.pathname);
+        return route ? route[1] : '';
+    } catch (e) { return ''; }
+}
+
+// Translate a copy at the transport boundary; retain the original for token estimates.
+function nativeChatRequest(protocol, body) {
+    var blocks = protocol === 'messages';
+    var out = { model: body.model, stream: true };
+    var history = [], system = [];
+    out[blocks ? 'messages' : 'input'] = history;
+    out[blocks ? 'max_tokens' : 'max_output_tokens'] = body.max_tokens;
+    if (body.tools && body.tools.length) out.tools = body.tools.map(function(tool) {
+        var fn = tool.function;
+        var spec = { name: fn.name, description: fn.description };
+        spec[blocks ? 'input_schema' : 'parameters'] = fn.parameters || { type: 'object', properties: {} };
+        if (!blocks) { spec.type = 'function'; spec.strict = false; }
+        return spec;
+    });
+    body.messages.forEach(function(m) {
+        var parts = Array.isArray(m.content) ? m.content : [{ type: 'text', text: m.content || '' }];
+        if (m.role === 'system' || m.role === 'developer') {
+            parts.forEach(function(p) { system.push(p.text); });
+            return;
+        }
+        var content = parts.map(function(p) {
+            if (p.type === 'text') return { type: blocks ? 'text' : m.role === 'assistant' ? 'output_text' : 'input_text', text: p.text };
+            var file = p.type === 'file';
+            var src = file ? p.file.file_data : p.image_url && p.image_url.url;
+            if (!src) throw new Error('Unsupported native content: ' + p.type);
+            if (!blocks) return file ? { type: 'input_file', filename: p.file.filename, file_data: src } : { type: 'input_image', image_url: src };
+            var match = /^data:([^;]+);base64,(.*)$/.exec(src);
+            return { type: file ? 'document' : 'image', source: match ? { type: 'base64', media_type: match[1], data: match[2] } : { type: 'url', url: src } };
+        });
+        if (m.role === 'tool') {
+            if (!blocks) {
+                history.push({ type: 'function_call_output', call_id: m.tool_call_id, output: typeof m.content === 'string' ? m.content : content });
+                return;
+            }
+            var last = history[history.length - 1];
+            if (!last || last.role !== 'user') history.push(last = { role: 'user', content: [] });
+            last.content.push({ type: 'tool_result', tool_use_id: m.tool_call_id, content: content });
+            return;
+        }
+        content = content.filter(function(p) { return p.text !== ''; });
+        if (content.length || blocks) history.push({ role: m.role, content: content });
+        (m.tool_calls || []).forEach(function(tc) {
+            var fn = tc.function, args = fn.arguments || '{}';
+            if (blocks) content.push({ type: 'tool_use', id: tc.id, name: fn.name, input: JSON.parse(args) });
+            else history.push({ type: 'function_call', call_id: tc.id, name: fn.name, arguments: args });
+        });
+    });
+    if (system.length) out[blocks ? 'system' : 'instructions'] = system.join('\n\n');
+    return out;
+}
+
+// Normalize native SSE frames before the shared callbacks, metrics and error handling.
+function nativeChatEvent(state, event) {
+    if (!event || typeof event.type !== 'string') return { error: event && event.error || 'Invalid native stream event' };
+    var type = event.type, response = event.response || event.message || {};
+    var messagesProtocol = state.protocol === 'messages';
+    if (type !== 'error' && type !== 'ping' && !(messagesProtocol ? /^(message_|content_block_)/ : /^response\./).test(type)) {
+        return { error: 'Unexpected stream event for ' + state.protocol + ': ' + type };
+    }
+    if (event.error || type === 'error' || type === 'response.failed') {
+        return { error: event.error || response.error || { message: event.message || 'Stream failed', code: event.code } };
+    }
+    var d = event.delta || {}, block = event.content_block || event.item || {};
+    var delta = {}, choice = { delta: delta }, data = { choices: [choice], model: response.model };
+    if (response.usage || event.usage) {
+        var u = Object.assign(state.usage, response.usage, event.usage);
+        var input = u.input_tokens;
+        if (type.indexOf('message_') === 0 && Number.isFinite(input)) input += (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+        data.usage = Object.assign({}, u, { prompt_tokens: input, completion_tokens: u.output_tokens,
+            total_tokens: u.total_tokens ?? (input + u.output_tokens), prompt_tokens_details: u.input_tokens_details,
+            completion_tokens_details: u.output_tokens_details });
+    }
+    if (messagesProtocol ? type === 'message_stop' : (type === 'response.completed' || type === 'response.incomplete')) state.done = true;
+    if (type === 'response.incomplete' || d.stop_reason === 'max_tokens') choice.finish_reason = 'length';
+    if (d.stop_reason === 'refusal' || type === 'response.refusal.delta') choice.finish_reason = 'refusal';
+    if (type === 'response.output_text.delta' || type === 'response.refusal.delta') delta.content = event.delta;
+    if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') delta.reasoning = event.delta;
+    if (type === 'content_block_start') { delta.content = block.text; delta.reasoning = block.thinking; }
+    if (type === 'content_block_delta') { delta.content = d.text; delta.reasoning = d.thinking; }
+
+    var index = event.output_index ?? event.index;
+    var call = state.calls.get(index);
+    var start = block.type === 'tool_use' || block.type === 'function_call';
+    if (start && !call) {
+        call = { args: '', initial: block.arguments || JSON.stringify(block.input || {}) };
+        state.calls.set(index, call);
+        delta.tool_calls = [{ index: index, id: block.call_id || block.id, function: { name: block.name } }];
+    }
+    if (call) {
+        var fragment = type === 'response.function_call_arguments.delta' ? event.delta : d.partial_json;
+        if (!call.args && (type === 'content_block_stop' || type === 'response.function_call_arguments.done' || type === 'response.output_item.done')) {
+            fragment = event.arguments || block.arguments || call.initial;
+        }
+        if (fragment) {
+            call.args += fragment;
+            if (!delta.tool_calls) delta.tool_calls = [{ index: index, function: {} }];
+            delta.tool_calls[0].function.arguments = fragment;
+        }
+    }
+    return data;
+}
+
 async function callOpenRouterStreaming(currentProvider, messages, onThinking, onContent, onToolCall, onDone, onStreamStatus, abortController, chatId, metrics) {
     var provider = getProviderById(currentProvider);
 
@@ -323,7 +436,10 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
     }
 
     // Store request body in metrics for debugging
-    reqMetrics.requestBody = requestBody;
+    var nativeProtocol = isHuggingFace ? '' : nativeChatProtocol(provider);
+    var nativeState = nativeProtocol ? { protocol: nativeProtocol, lines: [], calls: new Map(), usage: {} } : null;
+    var wireBody = nativeProtocol ? nativeChatRequest(nativeProtocol, requestBody) : requestBody;
+    reqMetrics.requestBody = wireBody;
     // PREFIX-STABILITY diagnostics: cheap per-part fingerprint (pre
     // cache_control messages, so moving cache breakpoints are not a diff).
     // Anthropic-format requests only (Claude via OpenRouter or Claude OAuth):
@@ -353,7 +469,7 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
     // when the chat sits waiting on sub-agents past the cache-TTL window.
     // Skipped for Hugging Face: no prompt cache to keep warm there, so a
     // heartbeat would just re-bill the full prompt every 4 minutes.
-    if (!isHuggingFace) _stampCacheHeartbeat(chatId, requestBody, currentProvider);
+    if (!nativeProtocol && !isHuggingFace) _stampCacheHeartbeat(chatId, requestBody, currentProvider);
 
     var reader;
     // Adaptive pool: set when this call already reported a non-ok outcome.
@@ -498,7 +614,7 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
                     ? Platform.getReferer()
                     : (Platform.instanceUrl || (typeof window !== 'undefined' ? window.location.href : ''))
             },
-            body: JSON.stringify(requestBody)
+            body: JSON.stringify(wireBody)
         };
         if (abortController && abortController.signal) fetchOpts.signal = abortController.signal;
         if (isHuggingFace) delete fetchOpts.headers['HTTP-Referer'];
@@ -611,13 +727,27 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
 
         // Decode chunk
         var chunk = decoder.decode(result.value, { stream: !streamDone });
+        if (nativeState && chunk) {
+            // CR already ended a line; consume its optional LF across reads.
+            if (nativeState.afterCR && chunk[0] === '\n') chunk = chunk.slice(1);
+            nativeState.afterCR = chunk.endsWith('\r');
+            chunk = chunk.replace(/\r\n?/g, '\n');
+        }
         buffer += chunk;
 
         var lines = buffer.split('\n');
         buffer = streamDone ? '' : (lines.pop() || '');
+        if (nativeState && streamDone) lines.push(''); // Flush even without a final blank line.
 
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i].trim();
+            if (nativeState) {
+                var rawLine = lines[i].replace(/\r$/, '');
+                if (rawLine === 'data' || rawLine.startsWith('data:')) nativeState.lines.push(rawLine.slice(5).replace(/^ /, ''));
+                if (rawLine !== '' || !nativeState.lines.length) continue;
+                line = 'data: ' + nativeState.lines.join('\n');
+                nativeState.lines.length = 0;
+            }
             if (!line || line === 'data: [DONE]') continue;
             if (!line.startsWith('data: ')) continue;
 
@@ -640,7 +770,11 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
             // contained 'JSON'/'Unexpected token' or had no message at all.
             var data;
             try { data = JSON.parse(jsonStr); }
-            catch (parseError) { continue; }
+            catch (parseError) {
+                if (!nativeState) continue;
+                data = { error: 'Invalid native stream data' };
+            }
+            if (nativeState) data = nativeChatEvent(nativeState, data);
             // Event-processing block (kept as a scope block after the try was
             // narrowed to JSON.parse, so the indentation below is unchanged).
             {
@@ -912,6 +1046,13 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
 
             }
         }
+    }
+
+    if (nativeState && !nativeState.done) {
+        var interrupted = new Error('Native stream ended before completion');
+        interrupted.partialContent = content;
+        interrupted.partialThinking = thinking;
+        throw interrupted;
     }
 
     // Build reasoningDetails array from merged map (if not already set by choice.message)
@@ -1312,7 +1453,7 @@ function sendCacheHeartbeat(chatId) {
         delete body.reasoning_effort;
 
         var provider = getProviderById(entry.provider);
-        if (!provider) return false;
+        if (!provider || nativeChatProtocol(provider)) return false;
         // Hugging Face has no prompt cache to keep warm: never re-send (and
         // re-bill) the full prompt. Covers entries stamped before the
         // _stampCacheHeartbeat skip, or a provider whose endpoint changed.

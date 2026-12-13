@@ -59,14 +59,14 @@ var MSGS = [{ role: 'user', content: 'hi' }];
 var TOOLS = [{ type: 'function', function: { name: 't', description: '', parameters: { type: 'object', properties: {} } } }];
 
 describe('Sonnet 5.5: seeds, renames, migration, tiers', function() {
-    test('Sonnet 5 seeds replaced by Sonnet 5.5 (OpenRouter + OAuth); small tier = Sonnet 5.5', async function() {
+    test('Sonnet 5 seeds replaced by Sonnet 5.5 (OpenRouter + OAuth); small tier defaults to Same', async function() {
         var c = await _config();
         var by = {}; c.defaults.forEach(function(d) { by[d.name] = d; });
         assert.strictEqual(by['sonnet-5'], undefined);
         assert.strictEqual(by['Sonnet 5'], undefined);
         assert.deepStrictEqual(by['sonnet-5.5'], { name: 'sonnet-5.5', model: 'anthropic/claude-sonnet-5.5', endpoint: OR, apiKey: '', effort: 'high' });
         assert.deepStrictEqual(by['Sonnet 5.5'], { name: 'Sonnet 5.5', model: 'claude-sonnet-5-5', endpoint: EP, apiKey: 'oauth', effort: 'high', isClaudeOAuth: true });
-        assert.strictEqual(c.tiers.small, 'Sonnet 5.5');
+        assert.strictEqual(c.tiers.small, '__same__');
         ['sonnet-5', 'sonnet-4.5', 'sonnet-4.6'].forEach(function(k) { assert.strictEqual(c.renames[k], 'sonnet-5.5', k); });
         ['Sonnet 5', 'Sonnet 5 OAuth', 'Sonnet 4.6 OAuth'].forEach(function(k) { assert.strictEqual(c.renames[k], 'Sonnet 5.5', k); });
     }, { tags: ['unit'] });

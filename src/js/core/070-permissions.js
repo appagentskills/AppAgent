@@ -489,12 +489,50 @@ function _lineageIsDead(id) {
     catch (e) { return false; }
 }
 
+// Reverse index continuedFrom → newest live successor id, built from the
+// chats map. The in-memory _chatLineageNext map is empty after a reload, so a
+// chain persisted with only `continuedFrom` (continuedTo never stamped/lost)
+// could not be followed forward without it. Cached for the current
+// synchronous task only (dropped on the next microtask) so a render that
+// resolves many chats scans the map once; hits are re-validated on read.
+var _lineageSuccIndex = null;
+function _lineageSuccessorIndex() {
+    var map;
+    try { map = (typeof chats !== 'undefined' && chats) ? chats : null; } catch (e) { map = null; }
+    if (!map) return null;
+    if (_lineageSuccIndex && _lineageSuccIndex.ref === map) return _lineageSuccIndex.idx;
+    var idx = {};
+    Object.keys(map).forEach(function(k) {
+        var c = map[k];
+        if (!c || c._deleted || !c.continuedFrom) return;
+        var from = String(c.continuedFrom);
+        if (from === k) return;
+        var cur = idx[from];
+        // Several chats claim the same predecessor: the newest wins
+        // (createdAt, then id for a deterministic tie-break).
+        if (!cur || (Number(c.createdAt) || 0) > (Number(map[cur].createdAt) || 0)
+            || ((Number(c.createdAt) || 0) === (Number(map[cur].createdAt) || 0) && k > cur)) idx[from] = k;
+    });
+    _lineageSuccIndex = { ref: map, idx: idx };
+    try { Promise.resolve().then(function() { _lineageSuccIndex = null; }); } catch (e) { _lineageSuccIndex = null; }
+    return idx;
+}
+
 function _lineageNextOf(id) {
     var next = null;
     try {
         if (typeof chats !== 'undefined' && chats && chats[id] && chats[id].continuedTo) next = chats[id].continuedTo;
     } catch (e) { next = null; }
     if (!next && Object.prototype.hasOwnProperty.call(_chatLineageNext, id)) next = _chatLineageNext[id];
+    if (!next) {
+        // Fallback: a live chat whose continuedFrom points at id.
+        try {
+            var idx = _lineageSuccessorIndex();
+            var cand = idx ? idx[String(id)] : null;
+            if (cand && cand !== String(id) && chats[cand] && !chats[cand]._deleted
+                && String(chats[cand].continuedFrom || '') === String(id)) next = cand;
+        } catch (e2) { next = null; }
+    }
     if (next && _lineageIsDead(String(next))) next = null;
     return next ? String(next) : null;
 }
@@ -543,6 +581,11 @@ function unlinkLineageChat(chatId) {
     }
     var self = live(id);
     if (self && self.lineageMigrationPending) self.lineageMigrationPending = null;
+    // Detach the deleted chat's back link: while its record is still in the
+    // map, the _lineageNextOf continuedFrom fallback would otherwise resolve
+    // prev's head back to the chat being deleted (callers then drop the
+    // pin/grant/injection carry).
+    if (self && prev && self.continuedFrom && String(self.continuedFrom) === prev) self.continuedFrom = null;
     if (next) {
         if (prev) _chatLineagePrev[next] = prev; else delete _chatLineagePrev[next];
         var nx = live(next);
@@ -622,6 +665,82 @@ function getLineageChatIds(chatId) {
         cur = next;
     }
     return back.concat([start], fwd);
+}
+
+// ── Chat pin × lineage ────────────────────────────────────────────────────
+// A pin belongs to the CONVERSATION, not to one chat of its continuation
+// chain: it must always sit on the newest live chat (the lineage head) so the
+// Pinned list opens the latest chat, and a "Continue in a new chat" moves it
+// forward. Live = present in the chats map and not tombstoned (page realm:
+// the chats map is authoritative, like registerLineageLink missingIsDead).
+function _pinLiveChat(id) {
+    try { return (typeof chats !== 'undefined' && chats && chats[id] && !chats[id]._deleted) ? chats[id] : null; }
+    catch (e) { return null; }
+}
+// Newest live chat in chatId's chain (the pin target), or null.
+function resolvePinTarget(chatId) {
+    if (!chatId) return null;
+    var ids = getLineageChatIds(chatId);
+    for (var i = ids.length - 1; i >= 0; i--) if (_pinLiveChat(ids[i])) return ids[i];
+    return null;
+}
+// UI helper for pinned-first sorts and counts: true only for the chat that
+// represents a pinned chain (its pin target), so a chain is listed/counted
+// once. Labels/icons use isChatPinned (true for every chain member).
+function isChatPinHolder(chatId) {
+    if (!chatId || !isChatPinned(chatId)) return false;
+    return resolvePinTarget(chatId) === String(chatId);
+}
+// True when any live chat of chatId's chain is pinned (the conversation is).
+function isChatPinned(chatId) {
+    if (!chatId) return false;
+    var ids = getLineageChatIds(chatId);
+    for (var i = 0; i < ids.length; i++) { var c = _pinLiveChat(ids[i]); if (c && c.pinned) return true; }
+    return false;
+}
+// {id: bool} over a visible/filtered id list: true for the newest VISIBLE
+// chat of each pinned chain, so a chain whose real holder is filtered out
+// still lists (pinned section) and counts once, via the chat that shows.
+function pinHoldersAmong(ids) {
+    var out = {}, vis = {};
+    (ids || []).forEach(function(id) { vis[id] = true; out[id] = false; });
+    (ids || []).forEach(function(id) {
+        if (!isChatPinned(id)) return;
+        var chain = getLineageChatIds(id), hold = id;
+        for (var i = chain.length - 1; i >= 0; i--) if (vis[chain[i]]) { hold = chain[i]; break; }
+        out[hold] = true;
+    });
+    return out;
+}
+// {chatId: bool} patches that make the chain's pin state `pinned` with the
+// pin carried ONLY by the newest live chat. Only changed chats are listed.
+function planLineagePin(chatId, pinned) {
+    var out = {};
+    if (!chatId) return out;
+    var target = resolvePinTarget(chatId);
+    getLineageChatIds(chatId).forEach(function(id) {
+        var c = _pinLiveChat(id);
+        if (!c) return;
+        var want = !!pinned && id === target;
+        if (!!c.pinned !== want) out[id] = want;
+    });
+    return out;
+}
+// Patches that move every stale pin (a pinned chat that was continued) onto
+// its chain's newest live chat — heals pins stuck on old chats.
+function planPinnedLineageHeal() {
+    var out = {};
+    try {
+        if (typeof chats === 'undefined' || !chats) return out;
+        Object.keys(chats).forEach(function(id) {
+            var c = _pinLiveChat(id);
+            if (!c || !c.pinned || out[id] !== undefined) return;
+            if (resolvePinTarget(id) === id) return;
+            var p = planLineagePin(id, true);
+            Object.keys(p).forEach(function(k) { out[k] = p[k]; });
+        });
+    } catch (e) {}
+    return out;
 }
 
 // Union-on-read for the capped lineage copies (ui/170 copyLineagePageState

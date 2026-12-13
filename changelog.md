@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.1.49
+
+### Changes
+- Custom `/v1/messages` and `/v1/responses` endpoints now support streaming.
+- GPT-6.3 Astra replaces 6.2 Astra. Sub-agents now default to the parent model at every tier.
+
+### Fixes
+- Prevented lost messages after Pause and missed parent wake-ups during card finalization or replay.
+- ServiceNow sessions now refresh when instance tabs change.
+
+---
+
+## v1.1.48
+
+### Fixes
+- A message sent right after a paused run finishes is no longer lost, and a late send no longer un-pauses the chat.
+- "Continue in a new chat": the pinned chat follows the latest continuation.
+
+---
+
 ## v1.1.47
 
 ### New

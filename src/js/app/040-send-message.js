@@ -11,6 +11,8 @@ function _pageIsStopPhrase(text) {
 }
 
 async function sendMessage() {
+    // One identity per submission, shared by every port retry, not derived from text.
+    var _sendId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random();
     var input = document.getElementById('message-input');
     var message = input.value.trim();
 
@@ -136,6 +138,10 @@ async function sendMessage() {
         var _f9TypedText = message;
         var _f9PrevEntry = _existing || null;
         var _f9MergedText = _mergedText;
+        // PAUSE-SEND-LOST (D2): pause generation of THIS send's own resume
+        // toggle (set right after the chain below starts). A retry that posts
+        // after a later Pause asks the SW to keep the chat paused.
+        var _sendPauseGen = null;
         (function _sendMessageToOffscreen(_chatId, _text, _images, _retries, _reopens) {
             function _restoreUnsentInput() {
                 // Roll back the page-side "Queued" mirror ONLY if it is still exactly
@@ -207,12 +213,13 @@ async function sendMessage() {
                     // live one), so a mid-boot send no longer lands on a skeleton chat whose save
                     // would store.clear()+rewrite away every sibling chat.
                     chat: chats[_chatId],
-                    text: _text,
+                    text: _text, sendId: _sendId,
                     images: _images,
                     // Mirrors run-agent's post: the SW cannot read localStorage, so
                     // without this a provider switched while idle stays stale in the
                     // SW until the next run-agent (send-message also starts runs).
-                    currentProvider: (typeof currentProvider !== 'undefined') ? currentProvider : ''
+                    currentProvider: (typeof currentProvider !== 'undefined') ? currentProvider : '',
+                    keepPaused: (typeof _pausedSinceSendGen === 'function') ? _pausedSinceSendGen(_chatId, _sendPauseGen) : false
                 });
             } catch (e) {
                 _retryOrGiveUp();
@@ -222,6 +229,7 @@ async function sendMessage() {
         // SWM-T4: supersede any pause(true)/interrupt(false) retry chain armed during a port-down window so it can't re-pause or abort this fresh send on reconnect.
         // PR-PAUSE (B2): propagate=true — a user message is a user-initiated resume; subs the parent's Pause parked (SubAgents.resumeDescendantsOfChat) come back too. No-op when nothing is parent-paused.
         if (currentChatId && typeof pushPauseToggleToOffscreen === 'function') pushPauseToggleToOffscreen(currentChatId, false, undefined, undefined, true);
+        if (currentChatId && typeof _pauseToggleGen !== 'undefined') _sendPauseGen = _pauseToggleGen[currentChatId] || 0;
         if (currentChatId && typeof _supersedeInterruptToggle === 'function') _supersedeInterruptToggle(currentChatId);
         // SILENT-HOOK-QUEUE-FIX: if THIS chat is mid silent after-response hook
         // (set_chat_title / set_tldr — mirrored from the SW into the per-chat
@@ -333,7 +341,7 @@ async function sendMessage() {
     }
 
     var composerWidgetId = consumeWidgetComposerTarget(input, userMessageContent);
-    chat.messages.push({ role: 'user', content: userMessageContent,
+    chat.messages.push({ role: 'user', content: userMessageContent, sendId: _sendId,
         isWidgetRequest: !!composerWidgetId, widgetId: composerWidgetId || undefined });
 
     // Add pending attachments as screenshot/pdf/file/document messages

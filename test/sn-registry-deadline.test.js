@@ -31,14 +31,14 @@ function cleanupBuilt() {
 // world: { tabs: [{id, origin, token}], delay: {origin: ms}, registryMs }
 async function build(world) {
     var src = await loadFile('src/platform/extension/background.js');
-    var sent = [], fetched = [];
+    var sent = [], fetched = [], tokenWrites = [];
     var chrome = {
         runtime: { sendMessage: function(m) { sent.push(m); return Promise.resolve(); } },
         scripting: { executeScript: async function(o) {
             var t = world.tabs.filter(function(x) { return x.id === o.target.tabId; })[0];
             return [{ result: { token: t.token, userName: 'admin' } }];
         } },
-        storage: { local: { get: function(k, cb) { setTimeout(function() { cb({}); }, 0); }, set: function() {} } }
+        storage: { local: { get: function(k, cb) { setTimeout(function() { cb({}); }, 0); }, set: function(data) { tokenWrites.push(data.instanceTokens); } } }
     };
     var fetch = function(url, opts) {
         var origin = new URL(url).origin;
@@ -60,7 +60,7 @@ async function build(world) {
     var self = { __snRegistryMs: world.registryMs || 400, __snTimeouts: { tab: 2000, fetch: 3000 }, __snRegistryNotifyGapMs: world.notifyGapMs };
     var api = new Function('chrome', 'fetch', 'getSnTabList', 'self', 'world', body.replace(/\nreturn \{ detailed/, '\nreturn { accepted: snTokenAccepted, notify: snNotifyInstancesChanged, pick: snPickTabToken, forget: snForgetRegistryOrigin, detailed'))(chrome, fetch, getSnTabList, self, world);
     BUILT.push(api);
-    api.sent = sent; api.fetched = fetched;
+    api.sent = sent; api.fetched = fetched; api.tokenWrites = tokenWrites;
     api.st = function() { return api.detailed._st; };
     api.notes = function() { return sent.filter(function(m) { return m.type === 'sn-instances-changed'; }); };
     return api;
@@ -176,6 +176,72 @@ describe('snGetInstancesDetailed: parallel origins under one deadline', function
         assert.deepStrictEqual(d3[0].rejectedTokens, ['dead']);
     }, { tags: ['unit'], timeout: 10000 });
 
+    [true, false].forEach(function(staleFirst) {
+        test('new signed-in tab is probed during a stale-tab flight (' + (staleFirst ? 'stale first' : 'stale last') + ')', async function() {
+            var began, release;
+            var started = new Promise(function(r) { began = r; });
+            var blocked = new Promise(function(r) { release = r; });
+            var stale = { id: 2, origin: B, token: 'dead' };
+            var fresh = { id: 3, origin: B, token: 'good' };
+            var world = { tabs: [stale], dead: ['dead'], registryMs: 200,
+                respond: function(url, tok) {
+                    if (tok !== 'dead') return;
+                    if (world.tabs.length === 1) { began(); return blocked; }
+                    return { status: 401, ok: false };
+                } };
+            var a = await build(world);
+            var first = a.detailed();
+            try {
+                await started;
+                world.tabs = staleFirst ? [stale, fresh] : [fresh, stale];
+                var d = (await a.detailed())[0];
+                assert.deepStrictEqual(d.tabs.map(function(t) { return t.id; }), world.tabs.map(function(t) { return t.id; }));
+                assert.strictEqual(d.partial, undefined, 'new tab must not wait on the obsolete flight');
+                assert.strictEqual(d.sessionOk, true);
+                assert.strictEqual(d.token, 'good');
+                assert.deepStrictEqual(d.rejectedTokens, staleFirst ? ['dead'] : []);
+            } finally {
+                // The old request can still return a successful response after
+                // supersession, but the waiting caller cannot adopt it.
+                release({ status: 200, ok: true, json: async function() { return { result: [{ 'role.name': 'admin' }] }; } });
+                var retired = (await first)[0];
+                assert.strictEqual(retired.partial, true);
+                assert.strictEqual(retired.token, '');
+            }
+        }, { tags: ['unit'], timeout: 5000 });
+    });
+
+    test('a superseded late flight cannot replace the fresh registry result or heartbeat token', async function() {
+        var began, release;
+        var started = new Promise(function(r) { began = r; });
+        var blocked = new Promise(function(r) { release = r; });
+        var stale = { id: 2, origin: B, token: 'dead' };
+        var world = { tabs: [stale, { id: 3, origin: B, token: 'older' }], dead: ['dead'], registryMs: 200,
+            respond: function(url, tok) {
+                if (tok === 'older') { began(); return blocked; }
+            } };
+        var a = await build(world);
+        var first = a.detailed();
+        var old;
+        try {
+            await started;
+            old = a.st().inflight[B];
+            assert.strictEqual((await first)[0].partial, true);
+            world.tabs = [stale, { id: 4, origin: B, token: 'fresh' }];
+            var next = (await a.detailed())[0];
+            assert.strictEqual(next.sessionOk, true);
+            assert.strictEqual(next.token, 'fresh');
+        } finally {
+            release({ status: 200, ok: true, json: async function() { return { result: [{ 'role.name': 'admin' }] }; } });
+            await first;
+            if (old) await old.promise;
+        }
+        await sleepMs(0);
+        assert.strictEqual(a.st().last[B].token, 'fresh');
+        assert.deepStrictEqual(a.tokenWrites.map(function(map) { return map[B].token; }), ['fresh']);
+        assert.strictEqual(a.notes().length, 0, 'superseded late resolution did not notify');
+    }, { tags: ['unit'], timeout: 5000 });
+
     test('hung tab listing falls back to the tracked snTabs within the deadline', async function() {
         var snTabs = new Map([[1, { url: A + '/', title: 't', origin: A }]]);
         var a = await build({ tabs: [{ id: 1, origin: A, token: 'ta' }], listHangs: true, snTabs: snTabs, registryMs: 400 });
@@ -198,7 +264,7 @@ describe('snGetInstancesDetailed: parallel origins under one deadline', function
 describe('partial entries never resurrect a stale token (H1)', function() {
     afterEach(cleanupBuilt);
     function hungRec(col, ageMs) {
-        return { col: col, cacheTok: null, late: false, served: null, startedAt: Date.now() - (ageMs || 0), promise: new Promise(function() {}) };
+        return { tabs: [{ id: 2 }], col: col, cacheTok: null, late: false, served: null, startedAt: Date.now() - (ageMs || 0), promise: new Promise(function() {}) };
     }
     test('an open tab was seen: the last token is not used', async function() {
         var a = await build({ tabs: [{ id: 2, origin: B, token: 'old' }], registryMs: 120 });

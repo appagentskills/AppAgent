@@ -15,7 +15,7 @@ async function _sources() {
 }
 function _config(s) {
     return new Function(_slice(s.cfg, 'var DEFAULT_API_PROVIDERS = [', '// ─── Per-spawn model selection') +
-        '\nreturn { defaults: DEFAULT_API_PROVIDERS, renames: PROVIDER_RENAMES, solLuna: isChatGPTGpt6SolLunaModel, sol61: isChatGPTGpt61SolModel, required: isGpt6ReasoningRequiredModel, extended: chatGPTSupportsExtendedEffort };')();
+        '\nreturn { current: currentProvider, defaults: DEFAULT_API_PROVIDERS, renames: PROVIDER_RENAMES, solLuna: isChatGPTGpt6SolLunaModel, sol61: isChatGPTGpt61SolModel, required: isGpt6ReasoningRequiredModel, extended: chatGPTSupportsExtendedEffort };')();
 }
 // The REAL loadApiProviders migration block, run against an in-memory provider list.
 function _migrate(s, cfg, providers, selected) {
@@ -38,12 +38,28 @@ var OLD = {
 function _copy(o) { return Object.assign({}, o); }
 
 describe('GPT-6 Sol/Luna presets', function() {
+    test('only seed Astra 6.3, keep Opus global and migrate stock Astra 6.2', async function() {
+        var s = await _sources(), cfg = _config(s);
+        assert.strictEqual(cfg.current, 'Opus 5.5');
+        var astra = cfg.defaults.filter(function(d) { return d.isChatGPTOAuth && /-astra$/.test(d.model); });
+        assert.strictEqual(astra.length, 1);
+        var old = { name: 'GPT-6.2 Astra (ChatGPT)', model: 'gpt-6.2-astra', endpoint: 'https://chatgpt.com/backend-api/codex/responses', apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true };
+        assert.strictEqual(cfg.renames[old.name], astra[0].name);
+        var r = _migrate(s, cfg, [_copy(old)], old.name);
+        assert.strictEqual(r.current, astra[0].name);
+        assert.strictEqual(r.stored, astra[0].name);
+        assert.deepStrictEqual(r.providers, astra);
+        old.effort = 'max';
+        var kept = _migrate(s, cfg, [_copy(old)], old.name);
+        assert.strictEqual(kept.changed, false);
+        assert.deepStrictEqual(kept.providers[0], old);
+    }, { tags: ['unit'] });
     test('seeds GPT-6 Sol/Luna, drops Terra and every GPT-5.6 ChatGPT seed', async function() {
         var cfg = _config(await _sources());
         var byName = {}; cfg.defaults.forEach(function(d) { byName[d.name] = d; });
         assert.strictEqual(byName['GPT-6.2 Sol (ChatGPT)'].model, 'gpt-6.2-sol');
-        assert.strictEqual(byName['GPT-6.2 Astra (ChatGPT)'].model, 'gpt-6.2-astra');
-        assert.strictEqual(byName['GPT-6.2 Astra (ChatGPT)'].isChatGPTOAuth, true);
+        assert.strictEqual(byName['GPT-6.3 Astra (ChatGPT)'].model, 'gpt-6.3-astra');
+        assert.strictEqual(byName['GPT-6.3 Astra (ChatGPT)'].isChatGPTOAuth, true);
         assert.strictEqual(byName['GPT-6.1 Sol (ChatGPT)'], undefined);
         assert.strictEqual(byName['GPT-6 Astra (ChatGPT)'], undefined);
         assert.strictEqual(byName['GPT-6 Luna (ChatGPT)'].model, 'gpt-6-luna');
@@ -64,7 +80,7 @@ describe('GPT-6 Sol/Luna presets', function() {
         assert.strictEqual(cfg.renames['GPT-5.6 Luna (ChatGPT)'], 'GPT-6 Luna (ChatGPT)');
         assert.strictEqual(cfg.renames['GPT-5.1'], 'GPT-6.2 Sol (ChatGPT)');
         assert.strictEqual(cfg.renames['GPT-6.1 Sol (ChatGPT)'], 'GPT-6.2 Sol (ChatGPT)');
-        assert.strictEqual(cfg.renames['GPT-6 Astra (ChatGPT)'], 'GPT-6.2 Astra (ChatGPT)');
+        assert.strictEqual(cfg.renames['GPT-6 Astra (ChatGPT)'], 'GPT-6.3 Astra (ChatGPT)');
         assert.strictEqual(cfg.renames['gpt-5.6-sol'], 'gpt-6.2-sol');
         assert.strictEqual(cfg.renames['gpt-6-sol'], 'gpt-6.2-sol');
         assert.strictEqual(cfg.renames['gpt-6.1-sol'], 'gpt-6.2-sol');
@@ -85,12 +101,12 @@ describe('GPT-6 Sol/Luna presets', function() {
         assert.strictEqual(cfg.required('gpt-6-astra'), true);
         ['gpt-6-sol', 'gpt-6-luna', 'gpt-6.2-sol-pro'].forEach(function(m) { assert.strictEqual(cfg.required(m), false, m); });
         ['gpt-6.2-sol', 'openai/gpt-6.2-sol'].forEach(function(m) { assert.strictEqual(cfg.required(m), true, m); });
-        ['gpt-6.2-sol', 'gpt-6.2-astra', 'openai/gpt-6.2-astra'].forEach(function(m) {
+        ['gpt-6.2-sol', 'gpt-6.2-astra', 'openai/gpt-6.2-astra', 'gpt-6.3-astra', 'openai/gpt-6.3-astra'].forEach(function(m) {
             assert.strictEqual(cfg.required(m), true, m);
             assert.strictEqual(cfg.extended(m), true, m);
         });
         assert.strictEqual(cfg.sol61('gpt-6.2-sol'), true);
-        ['gpt-6.2-astra-pro', 'gpt-6.2-luna', 'gpt-6.3-sol'].forEach(function(m) { assert.strictEqual(cfg.required(m), false, m); });
+        ['gpt-6.3-astra-pro', 'gpt-6.2-astra-pro', 'gpt-6.2-luna', 'gpt-6.3-sol'].forEach(function(m) { assert.strictEqual(cfg.required(m), false, m); });
     }, { tags: ['unit'] });
 });
 
@@ -126,18 +142,18 @@ describe('GPT-5.6 → GPT-6 provider migration (real loadApiProviders block)', f
         assert.strictEqual(kept.changed, false);
         assert.strictEqual(kept.providers[0].model, 'gpt-6-sol');
     }, { tags: ['unit'] });
-    test('untouched GPT-6.1 Sol / GPT-6 Astra seeds migrate to GPT-6.2; customized kept', async function() {
+    test('untouched GPT-6.1 Sol / GPT-6 Astra seeds migrate to 6.2 Sol / 6.3 Astra; customized kept', async function() {
         var s = await _sources(), cfg = _config(s);
         var ep = 'https://chatgpt.com/backend-api/codex/responses';
         var sol61 = { name: 'GPT-6.1 Sol (ChatGPT)', model: 'gpt-6.1-sol', endpoint: ep, apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true };
         var astra = { name: 'GPT-6 Astra (ChatGPT)', model: 'gpt-6-astra', endpoint: ep, apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true };
         var r = _migrate(s, cfg, [_copy(sol61), _copy(astra)], 'GPT-6 Astra (ChatGPT)');
         var byName = {}; r.providers.forEach(function(p) { byName[p.name] = p; });
-        assert.deepStrictEqual(Object.keys(byName).sort(), ['GPT-6.2 Astra (ChatGPT)', 'GPT-6.2 Sol (ChatGPT)']);
+        assert.deepStrictEqual(Object.keys(byName).sort(), ['GPT-6.2 Sol (ChatGPT)', 'GPT-6.3 Astra (ChatGPT)']);
         assert.strictEqual(byName['GPT-6.2 Sol (ChatGPT)'].model, 'gpt-6.2-sol');
-        assert.strictEqual(byName['GPT-6.2 Astra (ChatGPT)'].model, 'gpt-6.2-astra');
-        assert.strictEqual(r.current, 'GPT-6.2 Astra (ChatGPT)');
-        assert.strictEqual(r.stored, 'GPT-6.2 Astra (ChatGPT)');
+        assert.strictEqual(byName['GPT-6.3 Astra (ChatGPT)'].model, 'gpt-6.3-astra');
+        assert.strictEqual(r.current, 'GPT-6.3 Astra (ChatGPT)');
+        assert.strictEqual(r.stored, 'GPT-6.3 Astra (ChatGPT)');
         var kept = _migrate(s, cfg, [Object.assign(_copy(sol61), { effort: 'max' })], 'GPT-6.1 Sol (ChatGPT)');
         assert.strictEqual(kept.changed, false);
         assert.strictEqual(kept.providers[0].model, 'gpt-6.1-sol');
@@ -227,7 +243,7 @@ describe('Codex request shaping for GPT-6 Sol/Luna', function() {
     }, { tags: ['unit'] });
     test('GPT-6.2 Sol/Astra: xhigh/max pass; none/thinking-off → low', async function() {
         var a = await api();
-        ['gpt-6.2-sol', 'gpt-6.2-astra', 'openai/gpt-6.2-astra'].forEach(function(m) {
+        ['gpt-6.2-sol', 'gpt-6.2-astra', 'openai/gpt-6.2-astra', 'gpt-6.3-astra', 'openai/gpt-6.3-astra'].forEach(function(m) {
             ['low', 'medium', 'high', 'xhigh', 'max'].forEach(function(e) {
                 assert.strictEqual(a.convert({ model: m, reasoning: { effort: e } }).reasoning.effort, e, m + ' ' + e);
             });
@@ -239,7 +255,7 @@ describe('Codex request shaping for GPT-6 Sol/Luna', function() {
     test('fallback catalog and default slug are GPT-6 only', async function() {
         var a = await api();
         var m = a.bg.match(/var OPENAI_FALLBACK_MODELS = (\[[^\]]*\]);/);
-        assert.deepStrictEqual(JSON.parse(m[1].replace(/'/g, '"')), ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol']);
+        assert.deepStrictEqual(JSON.parse(m[1].replace(/'/g, '"')), ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol']);
         assert.strictEqual(a.convert({ messages: [] }).model, 'gpt-6.2-sol');
     }, { tags: ['unit'] });
 });

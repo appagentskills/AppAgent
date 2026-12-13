@@ -1929,15 +1929,20 @@ async function snGetInstancesDetailed() {
     }
     function _resolveOrigin(inst) {
         var rec = _st.inflight[inst.url];
-        if (rec && !rec.done && !rec.stale && Date.now() - rec.startedAt < _PIN_MS) return rec;
-        if (rec) delete _st.inflight[inst.url];
+        if (rec && !rec.done && !rec.stale && Date.now() - rec.startedAt < _PIN_MS && _sameTabs(rec.tabs, inst.tabs)) return rec;
+        if (rec) {
+            // A new/closed tab changes which sessions this origin can use.
+            // Let the old work settle without publishing over its replacement.
+            rec.stale = true;
+            delete _st.inflight[inst.url];
+        }
         // A late resolve's result, still fresh, for the same tabs: serve it as
         // final instead of re-resolving (see _FRESH_MS).
         var _l = _st.last[inst.url];
         if (_l && _l.lateResolved && Date.now() - (_l.at || 0) < _FRESH_MS && _sameTabs(_l.tabs, inst.tabs)) {
             return { fromLast: true, promise: Promise.resolve(_l) };
         }
-        rec = { col: null, cacheTok: instanceTokenCache[inst.url] || null, late: false, served: null, entry: null, startedAt: Date.now(), done: false, stale: false, deadTokens: [] };
+        rec = { tabs: inst.tabs, col: null, cacheTok: instanceTokenCache[inst.url] || null, late: false, served: null, entry: null, startedAt: Date.now(), done: false, stale: false, deadTokens: [] };
         rec.promise = (async function() {
             // Probe EVERY tab of this origin, not just the first one with a g_ck: a
             // session-timed-out tab still exposes its dead token and used to win just by
@@ -1968,9 +1973,10 @@ async function snGetInstancesDetailed() {
                 session = s; break;
             }
             if (!session) session = { token: '', userName: '', roles: [], isMaint: false, authRejected: false };
+            var _dead = rec.stale || (session.token && rec.deadTokens.indexOf(session.token) !== -1);
             // A live tab's token that just proved usable while a sibling tab's was rejected:
             // refresh the per-origin cache so the heartbeat stops pinging the dead one.
-            if (session.token && !session.authRejected && !fromCache && candidates.length > 1) {
+            if (!_dead && session.token && !session.authRejected && !fromCache && candidates.length > 1) {
                 snRememberInstanceToken(inst.url, session.token, session.userName);
             }
             var entry = { url: inst.url, tabs: inst.tabs, token: session.token, userName: session.userName, roles: session.roles, isMaint: session.isMaint, sessionOk: !!session.sessionOk, rejectedTokens: rejectedTokens, sawOpenTab: !!col.sawOpenTab };
@@ -1978,7 +1984,6 @@ async function snGetInstancesDetailed() {
             // a run made stale by snForgetRegistryOrigin (origin removed, or the
             // token it resolved to was 401'd meanwhile) write anything.
             var _prev = _st.last[inst.url];
-            var _dead = rec.stale || (entry.token && rec.deadTokens.indexOf(entry.token) !== -1);
             if (!_dead && (!_prev || !_prev.startedAt || _prev.startedAt <= rec.startedAt)) {
                 Object.defineProperty(entry, 'at', { value: Date.now(), enumerable: false, writable: true });
                 Object.defineProperty(entry, 'startedAt', { value: rec.startedAt, enumerable: false });
@@ -2070,8 +2075,12 @@ async function snGetInstancesDetailed() {
     var result = [];
     for (var i = 0; i < urls.length; i++) {
         var inst = byOrigin[urls[i]];
-        if (settled[i] && settled[i] !== _TO) {
-            // A joined in-flight run may predate this call's tab list.
+        if (recs[i].stale) {
+            // A caller already waiting on a retired snapshot must not adopt it.
+            result.push({ url: inst.url, tabs: inst.tabs, token: '', userName: '', roles: [], isMaint: false,
+                sessionOk: false, rejectedTokens: [], sawOpenTab: !!(recs[i].col && recs[i].col.sawOpenTab), partial: true });
+        } else if (settled[i] && settled[i] !== _TO) {
+            // Shared results have the same tab IDs; preserve this call's tab metadata/order.
             var e = settled[i];
             result.push(e.tabs === inst.tabs ? e : Object.assign({}, e, { tabs: inst.tabs }));
         } else {
@@ -6340,7 +6349,8 @@ var _openaiModelQuirks = {};
 // priority 2; gpt-6.1-sol / gpt-6-astra are "Previous generation". Newest
 // first, previous generations kept after (the list mirrors the picker, which
 // still offers them).
-var OPENAI_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol'];
+// Replace the 6.2 Astra fallback with 6.3; keep Sol first.
+var OPENAI_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol'];
 var OPENAI_MODEL_CATALOG_TTL_MS = 10 * 60 * 1000;
 var _openaiModelCatalog = null;
 var _openaiModelCatalogAt = 0;

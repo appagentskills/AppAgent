@@ -554,6 +554,8 @@ async function init() {
     var _bootPreHydrationChats = null;
     var _bootHydration = loadChatsFromStorage().then(function() {
         _bootHydrationSettled = true;
+        // Move pins stuck on continued chats to their newest continuation.
+        if (typeof healPinnedLineage === 'function') { try { healPinnedLineage(); } catch (eHp) {} }
         if (!_bootHydrationTimedOut) return;
         console.warn('[init] chat hydration completed after the boot deadline — merging late chats and repainting');
         if (_bootPreHydrationChats) {

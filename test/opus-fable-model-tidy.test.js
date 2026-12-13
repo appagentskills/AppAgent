@@ -164,7 +164,7 @@ describe('Nov 2026 effort retune (retuneSeedEffortToMedium)', function() {
 });
 
 describe('Model list tidy-up: selections, tiers and chat pins follow the redirect', function() {
-    test('tier aliases: renamed when the retired preset is gone, kept when it still exists (#950); default medium = Opus 5.5', async function() {
+    test('tier aliases: renamed when the retired preset is gone, kept when it still exists (#950); unconfigured tiers default to Same', async function() {
         var s = await _sources(), cfg = _config(s);
         var gone = await _tierAliases(s, cfg, [{ name: 'Opus 5.5' }, { name: 'Fable 5.2' }], { small: 'Opus-4-8', medium: 'Opus 5', large: 'Fable 5' });
         assert.deepStrictEqual(gone.stored, { small: 'Opus 5.5', medium: 'Opus 5.5', large: 'Fable 5.2' });
@@ -172,8 +172,9 @@ describe('Model list tidy-up: selections, tiers and chat pins follow the redirec
         assert.strictEqual(gone51.stored.large, 'Fable 5.2');
         var kept = await _tierAliases(s, cfg, [{ name: 'Fable 5' }, { name: 'Fable 5.1' }], { large: 'Fable 5' });
         assert.strictEqual(kept.stored.large, 'Fable 5');
+        assert.deepStrictEqual(kept.map, { small: '__same__', medium: '__same__', large: 'Fable 5' });
         var dflt = await _tierAliases(s, cfg, [], {});
-        assert.strictEqual(dflt.map.medium, 'Opus 5.5');
+        assert.deepStrictEqual(dflt.map, { small: '__same__', medium: '__same__', large: '__same__' });
     }, { tags: ['unit'] });
     test('resolveChatProviderName: retired pin redirects; surviving customized pin stays; unknown falls back', async function() {
         var s = await _sources(), cfg = _config(s);

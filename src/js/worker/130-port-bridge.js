@@ -1385,6 +1385,13 @@ function _handlePanelMessage(port, msg) {
                 // value here and then won over disk (record-defined-wins in
                 // worker/115-storage.js) — worse than pre-lane behaviour.
                 try { _swGraftSkeletonAdopt(chats[msg.chatId], msg.chat); } catch (e) {}
+                try {
+                    var _patchPrev = chats[msg.chatId] && chats[msg.chatId].messages;
+                    var _patchIncoming = msg.chat.messages;
+                    if (Array.isArray(_patchPrev) && Array.isArray(_patchIncoming) && _patchPrev !== _patchIncoming) {
+                        for (var _pi = 0; _pi < _patchPrev.length; _pi++) _swCarryIdleSendRow(_patchPrev, _patchIncoming, _pi);
+                    }
+                } catch (e) { console.warn('[port-bridge] idle-send update-chat carry failed', msg.chatId, e); }
                 try { _swCarryPrefixStamps(chats[msg.chatId], msg.chat); }
                 catch (e) { console.warn('[port-bridge] prefix-stamp update-chat carry failed', msg.chatId, e); }
                 try {
@@ -2053,7 +2060,9 @@ function _extractUnseenTrailingUserInput(inChat, swChat, pendInj) {
         // text is itself a '\n\n' join — same anchoring as the REG-AUDIT-1 row
         // check); attachment cands match on content/base64 + name.
         if (pendInj) {
-            if ((cand.role === 'user' || cand.role === 'context') &&
+            var keyed = cand.role === 'user' && cand.sendId && Array.isArray(pendInj.sendIds) && pendInj.sendIds.length;
+            if (keyed && pendInj.sendIds.indexOf(cand.sendId) !== -1) return true;
+            if (!keyed && (cand.role === 'user' || cand.role === 'context') &&
                 typeof cand.content === 'string' && cand.content &&
                 typeof pendInj.text === 'string' && pendInj.text &&
                 (pendInj.text === cand.content ||
@@ -2080,6 +2089,10 @@ function _extractUnseenTrailingUserInput(inChat, swChat, pendInj) {
                 typeof s.content === 'string' && typeof cand.content === 'string' &&
                 cand.content && s.content.indexOf(cand.content) !== -1) return true;
             if (s.role !== cand.role) continue;
+            if (cand.role === 'user' && cand.sendId && s.sendId) {
+                if (s.sendId === cand.sendId) return true;
+                continue;
+            }
             if (cand.role === 'user' || cand.role === 'context') {
                 if (s.content === cand.content) return true;
                 // REG-AUDIT-1: a recovered multi-row block (user text + context
@@ -2122,11 +2135,16 @@ function _extractUnseenTrailingUserInput(inChat, swChat, pendInj) {
     // input on their own: the page always pushes the user row first, so a
     // context-only unseen block means there is nothing genuinely new to
     // recover.
-    var hasUserInput = false;
+    var hasUserInput = false, sendIds = [];
     block.forEach(function(m) {
         if (_seenInSwTail(m)) return;
         if (m.role === 'user') {
-            if (typeof m.content === 'string' && m.content) { texts.push(m.content); hasUserInput = true; }
+            if (typeof m.content === 'string' && m.content) {
+                if (m.sendId && sendIds.indexOf(m.sendId) !== -1) return;
+                if (m.sendId) sendIds.push(m.sendId);
+                texts.push(m.content);
+                hasUserInput = true;
+            }
         } else if (m.role === 'context') {
             if (typeof m.content === 'string' && m.content) texts.push(m.content);
         } else if (m.role === 'pdf') {
@@ -2142,11 +2160,13 @@ function _extractUnseenTrailingUserInput(inChat, swChat, pendInj) {
     });
     // REG-F4: context-only (or empty) recovery ⇒ nothing to recover.
     if (!hasUserInput) return null;
-    return {
+    var result = {
         text: texts.length ? texts.join('\n\n') : null,
         images: images.length ? images : null,
         count: texts.length + images.length
     };
+    if (sendIds.length) result.sendIds = sendIds;
+    return result;
 }
 
 // Handle a send-message from a panel.
@@ -2279,6 +2299,45 @@ function _swGraftSkeletonAdopt(prev, inc) {
     return true;
 }
 
+// Worker-only rows must survive stale snapshots until a run owns them.
+function _swCarryIdleSendRow(prev, incoming, index) {
+    var row = prev[index];
+    if (!row || !row._swIdleSend || prev === incoming) return;
+    var match;
+    if (row.file_id) {
+        // Text files can have identical content and still be distinct attachments.
+        match = incoming.find(function(im) { return im && im.file_id === row.file_id; });
+    } else if (typeof row.content === 'string') {
+        if (row.sendId) {
+            match = incoming.find(function(im) { return im && im.role === row.role && im.sendId === row.sendId; });
+        }
+        // Legacy copies may lack IDs. Never consume a different keyed submission.
+        var ordinal = _swRoleContentCount(prev, row.role, row.content, index + 1);
+        if (!match) match = incoming.find(function(im) {
+            return im && !im.file_id && im.role === row.role && im.content === row.content && --ordinal === 0 && !im.sendId;
+        });
+    }
+    if (match) {
+        match._swIdleSend = true;
+        if (row.sendId) match.sendId = row.sendId;
+    } else {
+        // Match retained history as a subsequence: a shorter snapshot may
+        // have dropped older rows. Insert before its first new suffix row.
+        var pos = 0;
+        for (var p = 0; p < index && pos < incoming.length; p++) {
+            var old = prev[p], next = incoming[pos];
+            if (old === next) { pos++; continue; }
+            if (!old || !next || old.role !== next.role) continue;
+            if (old.sendId || next.sendId) {
+                if (old.sendId === next.sendId) pos++;
+            } else if (old.file_id || next.file_id) {
+                if (old.file_id === next.file_id) pos++;
+            } else if (old.content === next.content) pos++;
+        }
+        incoming.splice(pos, 0, row);
+    }
+}
+
 // 'run-agent' adopt for an idle chat (moved out of the switch): PR383-R4
 // injected-row carry-over, FLUX-4C chat-meta overlay, then the adopt.
 function _swRunAgentAdopt(msg) {
@@ -2295,6 +2354,10 @@ function _swRunAgentAdopt(msg) {
             var _consumed = {};
             for (var _ci = 0; _ci < _swPrev.messages.length; _ci++) {
                 var _cm = _swPrev.messages[_ci];
+                if (_cm && _cm._swIdleSend) {
+                    _swCarryIdleSendRow(_swPrev.messages, _incomingMsgs, _ci);
+                    continue;
+                }
                 if (!_cm || _cm.role !== 'user' || !_cm.injected || typeof _cm.content !== 'string') continue;
                 var _present = false;
                 for (var _cj = 0; _cj < _incomingMsgs.length; _cj++) {
@@ -2306,6 +2369,8 @@ function _swRunAgentAdopt(msg) {
             }
         }
     } catch (e) { console.warn('[port-bridge] injected-row carry-over failed', msg.chatId, e); }
+    // Keep the markers through adoption: another stale snapshot can arrive
+    // before the asynchronous run-agent startup gates hand rows to the run.
 // C2-xctx-sw: a messages-evicted SKELETON snapshot must never replace a
 // hydrated SW transcript wholesale — graft the SW array onto it first.
 try { _swGraftSkeletonAdopt(chats[msg.chatId], msg.chat); } catch (e) {}
@@ -2351,7 +2416,7 @@ function _swRunAgentFlapRecover(msg) {
                 // Running branch of _handlePanelSendMessage: merge into
                 // pendingInjectionsByChatId + interrupt/abort — the loop's
                 // flushPendingInjection pushes it next iteration.
-                _swDispatchPanelSendMessage({ chatId: msg.chatId, text: _unseen.text, images: _unseen.images });
+                _swDispatchPanelSendMessage({ chatId: msg.chatId, text: _unseen.text, images: _unseen.images, sendIds: _unseen.sendIds });
             } else {
                 // _runCleanupGuard window (finish→hook-rerun): the loop is
                 // between iterations — queue the injection WITHOUT firing an
@@ -2370,6 +2435,7 @@ function _swRunAgentFlapRecover(msg) {
                 } else {
                     pendingInjectionsByChatId[msg.chatId] = Object.assign({ text: _unseen.text, images: _unseen.images }, _unseen.text ? { hasUserText: true } : {});
                 }
+                if (_unseen.sendIds) pendingInjectionsByChatId[msg.chatId].sendIds = ((_exInj && _exInj.sendIds) || []).concat(_unseen.sendIds);
             }
         }
     } catch (e) { console.error('[port-bridge] flap-recovery injection failed', msg.chatId, e); }
@@ -2417,6 +2483,9 @@ function _swRunAgentStart(id, ok) {
     runAgent(id).catch(function(e) {
         console.error('[port-bridge] runAgent failed', id, e);
     });
+    // runAgent sets this synchronously. Only now is the idle snapshot
+    // replacement path fenced off by the running flag.
+    if (runningChatIds[id]) _swClearIdleSendMarks(chats[id]);
 }
 
 // Checkpoint resume: a skeleton whose hydration missed must not reach
@@ -2513,6 +2582,37 @@ function _swSendTargetDeleted(chatId) {
     return !c || !!c._deleted;
 }
 
+// PAUSE-SEND-LOST: after an await in _handlePanelSendMessage's idle branch,
+// re-check liveness. Running → re-dispatch into the running branch (merge into
+// pendingInjectionsByChatId + interrupt). Returns true when handled here.
+// D4: the bare _runCleanupGuard window is NOT live (same rule as D3): the
+// finish already deleted pendingInjectionsByChatId (app/030), so a queued
+// injection is only drained if a hook re-runs or the chat is unpaused and
+// error-free — the idle path records the rows and calls runAgent instead.
+function _swSendRouteIfLive(msg) {
+    if (!runningChatIds[msg.chatId]) return false;
+    _swDispatchPanelSendMessage(Object.assign({}, msg, { _swLiveReroute: true }));
+    return true;
+}
+
+// PAUSE-SEND-LOST helpers: count ID-less rows with this role+content in
+// arr[0..end), and drop the idle-send marker once a run owns the rows.
+function _swRoleContentCount(arr, role, content, end) {
+    var n = 0;
+    if (!Array.isArray(arr)) return 0;
+    for (var i = 0; i < end && i < arr.length; i++) {
+        var m = arr[i];
+        if (m && !m.file_id && m.role === role && m.content === content) n++;
+    }
+    return n;
+}
+function _swClearIdleSendMarks(chat) {
+    if (!chat || !Array.isArray(chat.messages)) return;
+    for (var i = 0; i < chat.messages.length; i++) {
+        if (chat.messages[i] && chat.messages[i]._swIdleSend) delete chat.messages[i]._swIdleSend;
+    }
+}
+
 async function _handlePanelSendMessage(msg) {
     var chatId = msg.chatId;
     if (!chatId) return;
@@ -2566,14 +2666,18 @@ async function _handlePanelSendMessage(msg) {
     // loop's `while (!isChatPaused)` gate immediately and silently drops the run
     // (runFinished{reason:'paused'}). Covers both the idle restart below and the
     // running-branch case where the loop is about to exit on a stale pause.
-    setChatPausedPersistent(chatId, false); // FLUX-P1 lane facade — also syncs the derived pausedChatIds cache
+    // PAUSE-SEND-LOST (D2): keepPaused = the user paused AFTER this send was
+    // created (page stamps it from the pause generation, app/040) — a late
+    // delivery must not undo that Pause; the message is still recorded below.
+    if (!msg.keepPaused) setChatPausedPersistent(chatId, false); // FLUX-P1 lane facade — also syncs the derived pausedChatIds cache
 
     // RES-6: a user send into a SUB-AGENT chat is an unsolicited lifecycle
     // event — stamp user_interactions.last_user_message_at on the record and
     // push a lifecycle notice to the parent (the sub may go off-script under
     // user direction). Covers both branches below (live injection AND idle
     // restart). Best-effort: a hook failure must never block the send.
-    if (chats[chatId] && chats[chatId].isSubAgent
+    // _swLiveReroute: a re-dispatch from _swSendRouteIfLive already ran this hook.
+    if (!msg._swLiveReroute && chats[chatId] && chats[chatId].isSubAgent
         && typeof SubAgents !== 'undefined' && SubAgents.onUserMessageToSubChat) {
         try { SubAgents.onUserMessageToSubChat(chatId); }
         catch (e) { console.warn('[port-bridge] onUserMessageToSubChat threw', e); }
@@ -2602,6 +2706,13 @@ async function _handlePanelSendMessage(msg) {
                 images: msg.images || null
             }, msg.text ? { hasUserText: true } : {});
         }
+        // Keep individual identities even when queued text is concatenated.
+        var _ids = msg.sendIds || (msg.sendId ? [msg.sendId] : null);
+        if (_ids) pendingInjectionsByChatId[chatId].sendIds = ((_existingInj && _existingInj.sendIds) || []).concat(_ids);
+        // D2: paused after the send — queue only. The pause lane aborts the
+        // run, and a paused finish preserves the entry for the next run
+        // (app/030-agent-loop.js "Preserve injection data when paused").
+        if (msg.keepPaused) return;
         // #18 prompt_user continuity: if the chat's LAST prompt_user row is still
         // pending (and its call is tracked), the message IS the answer — settle
         // the prompt and return WITHOUT interrupting (no userInterruptedChats,
@@ -2663,8 +2774,18 @@ async function _handlePanelSendMessage(msg) {
             return;
         }
     }
+    // PAUSE-SEND-LOST: a run may have gone live during the awaits above (a
+    // hook re-run, another panel's run-agent). Pushing a raw row now would
+    // race the live loop — route through the running-branch injection lane.
+    if (_swSendRouteIfLive(msg)) return;
+    var _smChatObj = chats[chatId];
+    var _smStart = _smChatObj.messages.length;
+    var _smRows = [];
     if (msg.text || (msg.images && msg.images.length)) {
-        if (msg.text) chats[chatId].messages.push({ role: 'user', content: msg.text });
+        // D1: _swIdleSend marks the row so a run-agent adopting a stale panel
+        // snapshot during the awaits below carries it over (_swRunAgentAdopt).
+        // buildAPIMessages rebuilds user rows as {role, content} only.
+        if (msg.text) chats[chatId].messages.push({ role: 'user', content: msg.text, sendId: msg.sendId, _swIdleSend: true });
         if (msg.images && msg.images.length) {
             // Mirror flushPendingInjection (app/030-agent-loop.js, shared with
             // the SW bundle) / sendMessage (app/040-send-message.js): a
@@ -2679,23 +2800,25 @@ async function _handlePanelSendMessage(msg) {
                 if (img.fileType === 'document') {
                     chats[chatId].messages.push({
                         role: 'context',
+                        _swIdleSend: true,
                         content: '[User referenced Smart Document "' + (img.name || 'Untitled') + '" (doc_id: ' + img.sdocId + '). Use the document tool with action "read" and this doc_id to access its content.]'
                     });
                     return;
                 }
                 var _fid = img.file_id || (typeof newFileId === 'function' ? newFileId() : null);
                 if (img.fileType === 'pdf') {
-                    chats[chatId].messages.push({ role: 'pdf', base64: img.base64, name: img.name, description: 'User attached PDF', timestamp: Date.now(), file_id: _fid });
+                    chats[chatId].messages.push({ role: 'pdf', base64: img.base64, name: img.name, description: 'User attached PDF', timestamp: Date.now(), file_id: _fid, _swIdleSend: true });
                 } else if (img.fileType === 'file') {
-                    chats[chatId].messages.push({ role: 'file', content: img.content, name: img.name, mimeType: img.mimeType, size: img.size, description: 'User attached file', timestamp: Date.now(), file_id: _fid });
+                    chats[chatId].messages.push({ role: 'file', content: img.content, name: img.name, mimeType: img.mimeType, size: img.size, description: 'User attached file', timestamp: Date.now(), file_id: _fid, _swIdleSend: true });
                 } else {
-                    chats[chatId].messages.push({ role: 'screenshot', base64: img.base64, name: img.name, description: 'User attached image', timestamp: Date.now(), width: img.width, height: img.height, file_id: _fid });
+                    chats[chatId].messages.push({ role: 'screenshot', base64: img.base64, name: img.name, description: 'User attached image', timestamp: Date.now(), width: img.width, height: img.height, file_id: _fid, _swIdleSend: true });
                 }
                 if (_fid && typeof registerFile === 'function') {
                     try { registerFile(_fid, { type: 'chat', chatId: chatId, msgIndex: chats[chatId].messages.length - 1 }); } catch (eRf) {}
                 }
             });
         }
+        _smRows = _smChatObj.messages.slice(_smStart);
         try { await saveChatsToStorage(); } catch (e) {}
     }
 
@@ -2710,12 +2833,53 @@ async function _handlePanelSendMessage(msg) {
     }
     // F2: same re-check after the save / second rehydrate awaits.
     if (_swSendTargetDeleted(chatId)) return;
+    // PAUSE-SEND-LOST: a run went live during the awaits above.
+    //  - chat replaced (a run-agent adopt): the carry-over put the rows in
+    //    the snapshot that run starts from — nothing more to do.
+    //  - same object (hook re-run / wake / resume): a raw row would sit in
+    //    history without its own turn — take the rows back out and deliver
+    //    the message through the injection lane instead.
+    // D3: only a running loop counts as live. In the bare _runCleanupGuard
+    // window an injection is never drained when no hook fires (the finish
+    // already deleted pendingInjectionsByChatId) — keep the rows and fall
+    // through to runAgent; its runningChatIds check (app/030) blocks a
+    // parallel run if a hook re-run wins.
+    var _smLive = !!runningChatIds[chatId];
+    if (_smLive) {
+        if (_smRows.length && chats[chatId] !== _smChatObj) { _swClearIdleSendMarks(chats[chatId]); return; }
+        var _smArr = _smChatObj.messages;
+        // D2: a row after the last pushed row means the live run already
+        // consumed the message (built its turn / replied) — re-injecting
+        // would deliver it twice and orphan the reply.
+        var _smLastIdx = _smRows.length ? _smArr.lastIndexOf(_smRows[_smRows.length - 1]) : -1;
+        if (_smLastIdx >= 0 && _smLastIdx < _smArr.length - 1) { _swClearIdleSendMarks(_smChatObj); return; }
+        for (var _sr = _smArr.length - 1; _sr >= 0; _sr--) {
+            if (_smRows.indexOf(_smArr[_sr]) >= 0) _smArr.splice(_sr, 1);
+        }
+        _swSendRouteIfLive(msg);
+        return;
+    }
+    // D2: paused after the send — the rows stay recorded and the page gets the chat inline
+    // (messagesAppended is in EVENTS_WITH_CHAT_INLINE); no run starts.
+    if (msg.keepPaused) {
+        try {
+            if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
+                AgentEvents.emit('messagesAppended', { chatId: chatId, reason: 'idle-send-paused' });
+            }
+        } catch (e) { console.warn('[port-bridge] idle-send messagesAppended failed', chatId, e); }
+        // Notification is not acknowledgement: a stale snapshot may already
+        // be in flight. Leave protection until run ownership or deletion.
+        return;
+    }
     // Deliberately not awaited (fire-and-forget run start), but the rejection
     // must be handled — an unhandled async crash here surfaced as a raw
     // uncaught TypeError in the SW console.
     runAgent(chatId).catch(function(e) {
         console.error('[port-bridge] runAgent failed after send', chatId, e);
     });
+    // runAgent set runningChatIds synchronously (app/030-agent-loop.js), so a
+    // later run-agent takes flap recovery, not the adopt — drop the marker.
+    _swClearIdleSendMarks(chats[chatId]);
 }
 
 // =============================================================

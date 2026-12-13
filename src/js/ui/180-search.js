@@ -306,12 +306,21 @@ function _renderChatListNow() {
     var sorted = Object.values(chats)
         // C2-ui MSG-EVICT: chatMessageCount keeps evicted skeletons (no
         // `messages`, stamped _msgCount) listed like their hydrated selves.
-        .filter(function(c) { return chatMessageCount(c) > 0 && chatMatchesSearch(c, chatSearchQuery) && (!(c.isBackground && !c._revealed) || (c.actionId && !c.isSubAgent)) && !c.isSubAgent; })
+        .filter(function(c) { return chatMessageCount(c) > 0 && chatMatchesSearch(c, chatSearchQuery) && (!(c.isBackground && !c._revealed) || (c.actionId && !c.isSubAgent)) && !c.isSubAgent; });
+    // Pinned-first uses the chain's pin holder (core/070 isChatPinHolder) so
+    // a pinned continuation chain floats once, on its newest chat. Computed
+    // once per chat, not per comparison.
+    // Newest VISIBLE chat of a pinned chain holds it here (core/070
+    // pinHoldersAmong): a search hiding the real holder still lists it pinned.
+    var _pinHold = {};
+    if (typeof pinHoldersAmong === 'function') _pinHold = pinHoldersAmong(sorted.map(function(c) { return c.id; }));
+    else sorted.forEach(function(c) { _pinHold[c.id] = !!c.pinned; });
+    sorted = sorted
         .sort(function(a, b) {
             // Pinned chats first, then by last activity (chatActivityTs,
             // ui/050-history-view.js) so a chat continued today resurfaces.
-            if (a.pinned && !b.pinned) return -1;
-            if (!a.pinned && b.pinned) return 1;
+            if (_pinHold[a.id] && !_pinHold[b.id]) return -1;
+            if (!_pinHold[a.id] && _pinHold[b.id]) return 1;
             return chatActivityTs(b) - chatActivityTs(a);
         });
 
@@ -332,8 +341,8 @@ function _renderChatListNow() {
     }
 
     // Separate pinned and unpinned for divider
-    var pinned = visible.filter(function(c) { return c.pinned; });
-    var unpinned = visible.filter(function(c) { return !c.pinned; });
+    var pinned = visible.filter(function(c) { return _pinHold[c.id]; });
+    var unpinned = visible.filter(function(c) { return !_pinHold[c.id]; });
     
     // Render pinned chats
     pinned.forEach(function(c) {
@@ -596,8 +605,11 @@ var searchMatchesCache = {};
 function renderChatItem(c) {
     // Don't highlight any chat as active when Dashboard or Skills is open
     var active = (currentView === 'chat' && c.id === currentChatId) ? 'active' : '';
-    var pinIcon = c.pinned ? '<span class="pin-icon" title="' + escapeHtml(t('Pinned')) + '">' + UI_ICONS.pinFilled + '</span>' : '';
-    var pinLabel = escapeHtml(c.pinned ? t('Unpin Chat') : t('Pin Chat'));
+    // Chain-aware: an older chat of a pinned continuation chain is pinned too
+    // (core/070 isChatPinned), so its menu offers Unpin, not Pin.
+    var pinned = (typeof isChatPinned === 'function') ? isChatPinned(c.id) : !!c.pinned;
+    var pinIcon = pinned ? '<span class="pin-icon" title="' + escapeHtml(t('Pinned')) + '">' + UI_ICONS.pinFilled + '</span>' : '';
+    var pinLabel = escapeHtml(pinned ? t('Unpin Chat') : t('Pin Chat'));
     var dropdownId = 'chat-dropdown-' + c.id;
     // R3b-b: a data id so chatItemKeydown can refocus this chat's row after
     // selectChat() re-renders the list. R3b-a: the role="button" row is named by
@@ -647,7 +659,7 @@ function renderChatItem(c) {
             '<div class="chat-dropdown" id="' + dropdownId + '">' +
             '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); openRenameModal(\'' + c.id + '\')"><span class="dropdown-icon">' + UI_ICONS.edit + '</span>' + escapeHtml(t('Rename')) + '</button>' +
             '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); downloadChat(\'' + c.id + '\')"><span class="dropdown-icon">' + UI_ICONS.download + '</span>' + escapeHtml(t('Download')) + '</button>' +
-            '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); togglePinChat(\'' + c.id + '\')"><span class="dropdown-icon">' + (c.pinned ? UI_ICONS.pinFilled : UI_ICONS.pin) + '</span>' + pinLabel + '</button>' +
+            '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); togglePinChat(\'' + c.id + '\')"><span class="dropdown-icon">' + (pinned ? UI_ICONS.pinFilled : UI_ICONS.pin) + '</span>' + pinLabel + '</button>' +
             '<div class="chat-dropdown-divider"></div>' +
             '<button class="chat-dropdown-item danger" onclick="event.stopPropagation(); closeChatDropdowns(); deleteChat(\'' + c.id + '\', event)"><span class="dropdown-icon">' + UI_ICONS.trash + '</span>' + escapeHtml(t('Delete')) + '</button>' +
             '</div>' +
@@ -703,7 +715,7 @@ function renderChatItem(c) {
         '<div class="chat-dropdown" id="' + dropdownId + '">' +
         '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); openRenameModal(\'' + c.id + '\')"><span class="dropdown-icon">' + UI_ICONS.edit + '</span>' + escapeHtml(t('Rename')) + '</button>' +
         '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); downloadChat(\'' + c.id + '\')"><span class="dropdown-icon">' + UI_ICONS.download + '</span>' + escapeHtml(t('Download')) + '</button>' +
-        '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); togglePinChat(\'' + c.id + '\')"><span class="dropdown-icon">' + (c.pinned ? UI_ICONS.pinFilled : UI_ICONS.pin) + '</span>' + pinLabel + '</button>' +
+        '<button class="chat-dropdown-item" onclick="event.stopPropagation(); closeChatDropdowns(); togglePinChat(\'' + c.id + '\')"><span class="dropdown-icon">' + (pinned ? UI_ICONS.pinFilled : UI_ICONS.pin) + '</span>' + pinLabel + '</button>' +
         '<div class="chat-dropdown-divider"></div>' +
         '<button class="chat-dropdown-item danger" onclick="event.stopPropagation(); closeChatDropdowns(); deleteChat(\'' + c.id + '\', event)"><span class="dropdown-icon">' + UI_ICONS.trash + '</span>' + escapeHtml(t('Delete')) + '</button>' +
         '</div>' +

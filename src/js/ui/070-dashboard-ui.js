@@ -2011,7 +2011,13 @@ function _scheduleStorageRetry() {
         // Retry a real load. loadChatsFromStorage reopens the DB (its withStore
         // drops a dead cached handle first) and sets _chatsHydrated on success.
         Promise.resolve().then(function() { return loadChatsFromStorage(); }).then(function() {
-            if (_chatsHydrated) { exitStorageDegradedMode(); return; }
+            if (_chatsHydrated) {
+                // Late hydration skipped the boot heal (core/120-init): move
+                // pins stuck on continued chats to their newest continuation.
+                if (typeof healPinnedLineage === 'function') { try { healPinnedLineage(); } catch (eHp) {} }
+                exitStorageDegradedMode();
+                return;
+            }
             _storageRetryDelay = Math.min(_storageRetryDelay * 2, STORAGE_RETRY_MAX_MS);
             _scheduleStorageRetry();
         }).catch(function() {

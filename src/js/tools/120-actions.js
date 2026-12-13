@@ -3618,10 +3618,19 @@ function getCompletedTodayChats() {
 }
 // Pinned = chats the user pinned (chat.pinned), newest first. They surface in
 // their own section (above Completed Today) regardless of age or state.
+// A pin follows "Continue in a new chat": a pinned chat that was continued is
+// listed as its newest continuation (core/070 resolvePinTarget), once per chain.
 function getPinnedChatsList() {
-    return _jobsAllUserChats()
-        .filter(function(c) { return !!c.pinned; })
-        .sort(function(a, b) { return _jobsChatTs(b) - _jobsChatTs(a); });
+    var seen = {};
+    var out = [];
+    _jobsAllUserChats().forEach(function(c) {
+        if (!c || !c.pinned) return;
+        var tid = (typeof resolvePinTarget === 'function' && resolvePinTarget(c.id)) || c.id;
+        if (seen[tid]) return;
+        seen[tid] = true;
+        out.push((typeof chats !== 'undefined' && chats[tid]) || c);
+    });
+    return out.sort(function(a, b) { return _jobsChatTs(b) - _jobsChatTs(a); });
 }
 // Shared trailing button cluster for a chat row: pin toggle, optional
 // dismiss-notification (only when the row carries an unseen/error flag),
@@ -3631,12 +3640,13 @@ function getPinnedChatsList() {
 // circle, so rows read: pin → context spinner → trailing buttons.
 function _jobsPinBtnHtml(c) {
     var idJs = escapeJsString(c.id);
-    var pinned = !!c.pinned;
+    // Chain-aware (core/070): an older chat of a pinned chain shows Unpin.
+    var pinned = (typeof isChatPinned === 'function') ? isChatPinned(c.id) : !!c.pinned;
     return '<button class="jobs-row-btn jobs-pin-btn' + (pinned ? ' pinned' : '') + '" title="' + escapeHtml(pinned ? t('Unpin chat') : t('Pin chat')) + '" onclick="event.stopPropagation();toggleJobsPin(\'' + idJs + '\')">' + (pinned ? UI_ICONS.pinFilled : UI_ICONS.pin) + '</button>';
 }
 function _jobsRowButtons(c, hasNotif, noDismiss) {
     var idJs = escapeJsString(c.id);
-    var pinned = !!c.pinned;
+    var pinned = (typeof isChatPinned === 'function') ? isChatPinned(c.id) : !!c.pinned;
     var h = '';
     if (hasNotif) {
         h += '<button class="jobs-row-btn" title="' + escapeHtml(t('Dismiss notification')) + '" onclick="event.stopPropagation();dismissChatNotifications(\'' + idJs + '\')">' + (UI_ICONS.check || UI_ICONS.close) + '</button>';
@@ -4152,7 +4162,10 @@ function _jobsExpandBuckets() {
     // keys. Every one of those five conditions now lives in the classifier.
     var activeChats = chatList.filter(function(c) { return !!HOME_ACTIVE_SECTION_KEYS[keyOf(c)]; });
     // Pinned chats sort (stably) to the top of the Active bucket and stay there.
-    activeChats.sort(function(a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0); });
+    // By pin holder (core/070 isChatPinHolder) so a pinned chain floats once.
+    var _pinHold = {};
+    activeChats.forEach(function(c) { _pinHold[c.id] = (typeof isChatPinHolder === 'function') ? isChatPinHolder(c.id) : !!c.pinned; });
+    activeChats.sort(function(a, b) { return (_pinHold[b.id] ? 1 : 0) - (_pinHold[a.id] ? 1 : 0); });
     var activeIds = {};
     activeChats.forEach(function(c) { activeIds[c.id] = true; });
     var _pinnedAll = (typeof getPinnedChatsList === 'function' ? getPinnedChatsList() : [])
@@ -4792,7 +4805,7 @@ function _jobsExpandCardHtml(c) {
     // Pin toggle (shared with the dropdown rows — same chat.pinned flag) +
     // dismiss (always visible; omitted on pinned cards, matching _jobsRowButtons:
     // pinned chats are never hidden, unpin first).
-    var pinned = !!c.pinned;
+    var pinned = (typeof isChatPinned === 'function') ? isChatPinned(c.id) : !!c.pinned;
     var pinBtn = (typeof _jobsPinBtnHtml === 'function') ? _jobsPinBtnHtml(c) : '';
     var dismissBtn = pinned ? '' :
         '<button class="jobs-row-btn danger jobs-card-dismiss" title="' + escapeHtml(t('Remove from list')) + '" onclick="event.stopPropagation();dismissChatFromJobs(\'' + idJs + '\')">' + UI_ICONS.close + '</button>';
@@ -5180,7 +5193,11 @@ function toggleJobsPin(chatId) {
     if (!c) return;
     // Explicit `false`, not delete -- see markChatRecentlyFinished. FLUX-4C:
     // rides the chat-meta lane (SW persists + panels converge).
-    if (!c.pinned && c._jobsHidden && typeof dispatchChatMeta === 'function') dispatchChatMeta(chatId, { _jobsHidden: false });
+    // The pin lands on the chain's newest chat (togglePinChat), so un-hide THAT one.
+    var _pinNow = (typeof isChatPinned === 'function') ? isChatPinned(chatId) : !!c.pinned;
+    var _pinTid = (typeof resolvePinTarget === 'function' && resolvePinTarget(chatId)) || chatId;
+    var _pinTc = chats[_pinTid] || c;
+    if (!_pinNow && _pinTc._jobsHidden && typeof dispatchChatMeta === 'function') dispatchChatMeta(_pinTid, { _jobsHidden: false });
     if (typeof togglePinChat === 'function') {
         togglePinChat(chatId);
     } else if (typeof dispatchChatMeta === 'function') {
@@ -5266,7 +5283,7 @@ function dismissChatNotifications(chatId) {
 function dismissChatFromJobs(chatId) {
     _homeChatsPointerHeld = false; // our own repaint must not be deferred
     var c = (typeof chats !== 'undefined') ? chats[chatId] : null;
-    if (!c || c.pinned) return;
+    if (!c || ((typeof isChatPinned === 'function') ? isChatPinned(chatId) : c.pinned)) return;
     if (typeof rejectPendingApprovalsForChat === 'function') {
         try { rejectPendingApprovalsForChat(chatId); } catch (e) {}
     }

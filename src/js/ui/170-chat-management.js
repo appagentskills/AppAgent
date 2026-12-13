@@ -1634,6 +1634,11 @@ async function completeSummaryAndCreateNewChat() {
     if (typeof _setLineageMigrationPending === 'function') { try { _setLineageMigrationPending(oldChatId, newChatId, true); } catch (eMp) {} }
     _pushChatSkeletonToSW(oldChatId);
     _pushChatSkeletonToSW(newChatId);
+    // A pinned conversation stays pinned on its NEWEST chat: move the pin
+    // from the old chat (or any older one of the chain) to the new chat.
+    if (typeof isChatPinned === 'function' && typeof planLineagePin === 'function' && isChatPinned(oldChatId)) {
+        try { applyChatPinPlan(planLineagePin(newChatId, true)); } catch (ePn) {}
+    }
     try { saveChatsToStorage(); } catch (eSv) {}
     // Handover state (PRs, workers, widgets, dirty files) — built after the
     // link is known everywhere, before the migration moves anything.
@@ -2204,12 +2209,15 @@ function updateChatTitleHeader(includeToolCallId) {
     if (pinBtn) {
         if (chat) {
             pinBtn.style.display = '';
-            pinBtn.innerHTML = chat.pinned ? UI_ICONS.pinFilled : UI_ICONS.pin;
-            pinBtn.classList.toggle('pinned', !!chat.pinned);
-            var pinTip = chat.pinned ? t('Unpin chat') : t('Pin chat');
+            // Lineage-aware: an older chat of a pinned continuation chain
+            // shows as pinned (the pin itself sits on the newest chat).
+            var _hdrPinned = (typeof isChatPinned === 'function') ? isChatPinned(currentChatId) : !!chat.pinned;
+            pinBtn.innerHTML = _hdrPinned ? UI_ICONS.pinFilled : UI_ICONS.pin;
+            pinBtn.classList.toggle('pinned', _hdrPinned);
+            var pinTip = _hdrPinned ? t('Unpin chat') : t('Pin chat');
             pinBtn.title = pinTip;
             pinBtn.setAttribute('aria-label', pinTip);
-            pinBtn.setAttribute('aria-pressed', chat.pinned ? 'true' : 'false');
+            pinBtn.setAttribute('aria-pressed', _hdrPinned ? 'true' : 'false');
         } else {
             pinBtn.style.display = 'none';
         }
@@ -2425,7 +2433,16 @@ async function deleteChat(chatId, e) {
         }
     } catch (eUl) { _lineageTouched = _lineageTouched || []; }
     if (_lineageCarryTo === chatId) _lineageCarryTo = null;
+    // Pin × lineage: deleting the pin holder hands the pin to the surviving head.
+    var _wasPin = false;
+    try { _wasPin = (typeof isChatPinned === 'function') ? isChatPinned(chatId) : !!(_deletedRecord && _deletedRecord.pinned); } catch (eWp) {}
     delete chats[chatId];
+    try {
+        if (_wasPin && _lineageCarryTo && chats[_lineageCarryTo] && typeof isChatPinned === 'function'
+            && !isChatPinned(_lineageCarryTo) && typeof planLineagePin === 'function') {
+            applyChatPinPlan(planLineagePin(_lineageCarryTo, true));
+        }
+    } catch (eCp) {}
     _lineageTouched.forEach(function(nid) { try { _pushChatSkeletonToSW(nid); } catch (ePs) {} });
     // SWM-TOKENLEAK: prune the per-chat pause/interrupt latest-wins token maps so a
     // chat paused-and-never-resumed then deleted doesn't leak its 4 entries forever
@@ -2563,20 +2580,53 @@ async function deleteChat(chatId, e) {
     }, 3000);
 }
 
+// Dispatch a {chatId: bool} pin plan (core/070 planLineagePin /
+// planPinnedLineageHeal) on the chat-meta lane. Returns the touched ids.
+function applyChatPinPlan(plan) {
+    var ids = Object.keys(plan || {});
+    // FLUX-4C: pinned rides the chat-meta lane — the SW is the single
+    // persister (it read-merge-puts the stored record, so no page-side
+    // payload rehydration is needed for a pin).
+    if (typeof dispatchChatMeta === 'function') {
+        ids.forEach(function(id) { dispatchChatMeta(id, { pinned: plan[id] }); });
+    }
+    return ids;
+}
+
+// Move pins stuck on continued chats onto their newest continuation (legacy
+// data from before the pin followed "Continue in a new chat"). Idempotent.
+function healPinnedLineage() {
+    if (typeof planPinnedLineageHeal !== 'function') return [];
+    var touched = applyChatPinPlan(planPinnedLineageHeal());
+    if (touched.length) {
+        try { renderChatList(); } catch (e) {}
+        try { if (touched.indexOf(currentChatId) >= 0) updateChatTitleHeader(); } catch (e) {}
+    }
+    return touched;
+}
+
+// Pin state belongs to the whole continuation chain and always sits on its
+// newest chat: pinning any chat of a chain pins the latest one (and clears
+// stale pins on older ones); unpinning clears the whole chain.
 function togglePinChat(chatId) {
     var chat = chats[chatId];
     if (!chat) return;
-    // FLUX-4C: pinned rides the chat-meta lane — the SW is the single
-    // persister. This also retires the old MEMFIX rehydrate-then-save dance
-    // for payload-evicted chats: the SW read-merge-puts the stored record
-    // directly, so no page-side payload rehydration is needed for a pin.
-    if (typeof dispatchChatMeta === 'function') dispatchChatMeta(chatId, { pinned: !chat.pinned });
+    var lineageAware = typeof planLineagePin === 'function' && typeof isChatPinned === 'function';
+    var plan;
+    if (lineageAware) {
+        plan = planLineagePin(chatId, !isChatPinned(chatId));
+    } else {
+        plan = {};
+        plan[chatId] = !chat.pinned;
+    }
+    var touched = applyChatPinPlan(plan);
     renderChatList();
     renderVersionSidebar();
-    // #720: pinning the CURRENTLY OPEN chat from the sidebar dropdown / History /
-    // Jobs rows must repaint the header pin button too (filled vs outline) —
-    // same follow-up togglePinCurrentChat performs (ui/210-chat-menus.js:43).
-    if (chatId === currentChatId) updateChatTitleHeader();
+    // #720: pinning the CURRENTLY OPEN chat (or another chat of its chain)
+    // from the sidebar dropdown / History / Jobs rows must repaint the header
+    // pin button too (filled vs outline) — same follow-up
+    // togglePinCurrentChat performs (ui/210-chat-menus.js:43).
+    if (chatId === currentChatId || touched.indexOf(currentChatId) >= 0) updateChatTitleHeader();
 }
 
 function deleteChatFromSidebar() {

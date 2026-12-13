@@ -233,9 +233,8 @@ var DEFAULT_API_PROVIDERS = [
         // the block_binding drop_block opt-out via THINKING_BINDING_RE below.
         // Requires the claude-cli User-Agent spoof to be ≥ 2.1.280 (server-side
         // per-model minimum-version gate — see CLAUDE_CLI_VERSION in
-        // background.js). THE default provider (currentProvider and
-        // DEFAULT_TIER_ALIASES.medium below) since Sept 2026, when the Opus 5
-        // and Opus-4-8 entries were retired (PROVIDER_RENAMES → 'Opus 5.5').
+        // background.js). The default current provider since Sept 2026, when the
+        // Opus 5 and Opus-4-8 entries were retired (PROVIDER_RENAMES → 'Opus 5.5').
         // Existing installs pick this entry up via the name-keyed default
         // merge in loadApiProviders (core/130-indexeddb.js).
         name: 'Opus 5.5',
@@ -328,9 +327,10 @@ var DEFAULT_API_PROVIDERS = [
     // gpt-6.2-sol priority 1 and gpt-6.2-astra priority 2; gpt-6.1-sol and
     // gpt-6-astra are "Previous generation"). gpt-6-luna is still the newest
     // Luna there, and no Pro slug is offered on the subscription.
+    // GPT-6.3 Astra replaces the 6.2 Astra preset.
     {
-        name: 'GPT-6.2 Astra (ChatGPT)',
-        model: 'gpt-6.2-astra',
+        name: 'GPT-6.3 Astra (ChatGPT)',
+        model: 'gpt-6.3-astra',
         endpoint: 'https://chatgpt.com/backend-api/codex/responses',
         apiKey: 'oauth',
         effort: 'high',
@@ -355,10 +355,10 @@ var DEFAULT_API_PROVIDERS = [
 ];
 
 // Shared slug predicate; callers scope the capability to ChatGPT subscription.
-// GPT-6 Astra and GPT-6.2 Astra (Codex catalog: low|medium|high|xhigh|max
+// GPT-6, 6.2 and 6.3 Astra (use the same effort policy: low|medium|high|xhigh|max
 // [+ultra], no none). Exact slugs only — '-pro' variants are not assumed.
 function isChatGPTAstraModel(model) {
-    return /^gpt-6(?:\.2)?-astra$/.test(String(model || '').trim().replace(/^[A-Za-z0-9_.-]+\//, ''));
+    return /^gpt-6(?:\.[23])?-astra$/.test(String(model || '').trim().replace(/^[A-Za-z0-9_.-]+\//, ''));
 }
 // GPT-6 Sol / Luna (2026-09-22): reasoning.effort none|low|medium(default)|
 // high|xhigh|max (developers.openai.com/api/docs/models/gpt-6-sol, gpt-6-luna).
@@ -1006,7 +1006,8 @@ var PROVIDER_RENAMES = {
     // Nov 26 2026: GPT-6.2 Sol / GPT-6.2 Astra supersede the GPT-6.1 Sol /
     // GPT-6 Astra seeds (Codex bundled catalog)
     'GPT-6.1 Sol (ChatGPT)': 'GPT-6.2 Sol (ChatGPT)',
-    'GPT-6 Astra (ChatGPT)': 'GPT-6.2 Astra (ChatGPT)',
+    'GPT-6 Astra (ChatGPT)': 'GPT-6.3 Astra (ChatGPT)',
+    'GPT-6.2 Astra (ChatGPT)': 'GPT-6.3 Astra (ChatGPT)',
     'GPT-5.6 Luna (ChatGPT)': 'GPT-6 Luna (ChatGPT)'
 };
 
@@ -1029,24 +1030,13 @@ var TIER_ALIASES_SETTING_KEY = 'subagentTierAliases';
 // collide with a real apiProviders name shown in the pickers. Consumers:
 // checkTier in _resolveSpawnProvider (core/097-sub-agent-registry.js) and
 // the two tier-picker UIs (ui/040-tools-settings.js renderTierAliasSettings,
-// ui/160-notifications.js _tierMenuRowsHtml). Declared BEFORE
-// DEFAULT_TIER_ALIASES because the `large` default references it.
+// ui/160-notifications.js _tierMenuRowsHtml).
 var TIER_ALIAS_SAME = '__same__';
-// Defaults derived from DEFAULT_API_PROVIDERS: cheapest/fastest → small,
-// balanced → medium. Keep names in sync with the DEFAULT_API_PROVIDERS
-// entries above when models are renamed. `large` deliberately defaults to
-// the "Same" sentinel (follow the spawning agent's current model) rather
-// than a hard-coded top model: a concrete default here silently pinned
-// every tier:'large' sub to that model even when the user never selected
-// it (e.g. 'Fable 5' showing up in runs with a different current model).
-// Users who want a specific large model pick it in Settings → Sub-Agent
-// Model Tiers.
-// NOTE (Oct 2026): 'Haiku 5.5' (built for subagent/routing work) is a
-// candidate for `small`, deliberately NOT switched yet — changing it would
-// silently move every existing tier:'small' spawn to a new model.
+// All tiers follow the spawning agent's current model by default. Users
+// can choose a specific provider in Settings → Sub-Agent Model Tiers.
 var DEFAULT_TIER_ALIASES = {
-    small: 'Sonnet 5.5',
-    medium: 'Opus 5.5',
+    small: TIER_ALIAS_SAME,
+    medium: TIER_ALIAS_SAME,
     large: TIER_ALIAS_SAME
 };
 var subAgentTierAliases = null; // null = not yet hydrated from IDB

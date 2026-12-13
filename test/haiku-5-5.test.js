@@ -58,13 +58,13 @@ var TOOLS = [{ type: 'function', function: { name: 't', description: '', paramet
 var BOUND = { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } };
 
 describe('Haiku 5.5: seeds, defaults, migrations untouched', function() {
-    test('OAuth + OpenRouter seeds added; default provider + small tier unchanged; haiku-4.5 not redirected', async function() {
+    test('OAuth + OpenRouter seeds added; Opus remains the default provider and small defaults to Same; haiku-4.5 not redirected', async function() {
         var c = await _config();
         var by = {}; c.defaults.forEach(function(d) { by[d.name] = d; });
         assert.deepStrictEqual(by['Haiku 5.5'], { name: 'Haiku 5.5', model: 'claude-haiku-5-5', endpoint: EP, apiKey: 'oauth', effort: 'medium', isClaudeOAuth: true });
         assert.deepStrictEqual(by['haiku-5.5'], { name: 'haiku-5.5', model: 'anthropic/claude-haiku-5.5', endpoint: OR, apiKey: '', effort: 'medium' });
         assert.strictEqual(c.current, 'Opus 5.5');
-        assert.strictEqual(c.tiers.small, 'Sonnet 5.5');
+        assert.strictEqual(c.tiers.small, '__same__');
         assert.strictEqual(c.renames['haiku-4.5'], 'Opus 5.5', 'old haiku rename unchanged');
         Object.keys(c.renames).forEach(function(k) { assert.ok(!/haiku/i.test(c.renames[k]), 'nothing renames to Haiku: ' + k); });
     }, { tags: ['unit'] });

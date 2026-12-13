@@ -112,7 +112,9 @@ function renderHistoryPage() {
     var visibleChatIds = Object.keys(chats).filter(function(id) { return _isVisibleHistoryChat(chats[id]); });
     var totalChats = visibleChatIds.length;
     var filteredCount = chatIds.length;
-    var pinnedCount = visibleChatIds.filter(function(id) { return chats[id].pinned; }).length;
+    // Count a pinned continuation chain once (its pin holder, core/070).
+    var _cntHold = (typeof pinHoldersAmong === 'function') ? pinHoldersAmong(visibleChatIds) : null;
+    var pinnedCount = visibleChatIds.filter(function(id) { return _cntHold ? _cntHold[id] : !!chats[id].pinned; }).length;
     var totalCost = visibleChatIds.reduce(function(sum, id) {
         var chat = chats[id];
         if (!chat) return sum;
@@ -151,9 +153,13 @@ function renderHistoryPage() {
     
     // Sort: pinned first, then by last activity (newest first) - same as sidebar.
     // chatActivityTs (not createdAt) so a chat continued today surfaces today.
+    // Pinned-first by pin holder so a pinned chain floats once (newest chat).
+    var _pinHold = {};
+    if (typeof pinHoldersAmong === 'function') _pinHold = pinHoldersAmong(chatIds);
+    else chatIds.forEach(function(id) { _pinHold[id] = !!(chats[id] && chats[id].pinned); });
     var sortedChats = chatIds.map(function(id) { return chats[id]; }).sort(function(a, b) {
-        if (a.pinned && !b.pinned) return -1;
-        if (!a.pinned && b.pinned) return 1;
+        if (_pinHold[a.id] && !_pinHold[b.id]) return -1;
+        if (!_pinHold[a.id] && _pinHold[b.id]) return 1;
         return chatActivityTs(b) - chatActivityTs(a);
     });
     
@@ -262,7 +268,9 @@ function renderHistoryChatCard(chatId) {
     
     // Badges
     var badgesHtml = '';
-    if (chat.pinned) badgesHtml += '<span class="history-chat-badge pinned">' + UI_ICONS.pinFilled + escapeHtml(t('Pinned')) + '</span>';
+    // Chain-aware (core/070 isChatPinned): an older chat of a pinned chain is pinned.
+    var pinned = (typeof isChatPinned === 'function') ? isChatPinned(chatId) : !!chat.pinned;
+    if (pinned) badgesHtml += '<span class="history-chat-badge pinned">' + UI_ICONS.pinFilled + escapeHtml(t('Pinned')) + '</span>';
     if (stats.hasDashboardWidget) badgesHtml += '<span class="history-chat-badge dashboard">' + UI_ICONS.widget + escapeHtml(t('Dashboard')) + '</span>';
     // Sub-agent badge — history cards previously rendered sub-agent transcripts
     // identically to top-level chats, so a user scanning the history page could
@@ -274,10 +282,10 @@ function renderHistoryChatCard(chatId) {
     if (chat.isSubAgent) badgesHtml += '<span class="history-chat-badge subagent" title="' + escapeHtml(t('Delegated worker chat')) + '">' + UI_ICONS.bot + escapeHtml(t('Sub-agent')) + '</span>';
     
     // Action buttons - pin button is bold when pinned
-    var pinBtnClass = chat.pinned ? 'history-chat-action-btn pinned' : 'history-chat-action-btn';
+    var pinBtnClass = pinned ? 'history-chat-action-btn pinned' : 'history-chat-action-btn';
     var actionsHtml = '<div class="history-chat-actions">' +
         '<button class="history-chat-action-btn" onclick="event.stopPropagation(); openRenameModal(\'' + chatId + '\')" title="' + escapeHtml(t('Rename')) + '">' + UI_ICONS.edit + '</button>' +
-        '<button class="' + pinBtnClass + '" onclick="event.stopPropagation(); togglePinChat(\'' + chatId + '\'); renderHistoryPage();" title="' + escapeHtml(chat.pinned ? t('Unpin') : t('Pin')) + '">' + (chat.pinned ? UI_ICONS.pinFilled : UI_ICONS.pin) + '</button>' +
+        '<button class="' + pinBtnClass + '" onclick="event.stopPropagation(); togglePinChat(\'' + chatId + '\'); renderHistoryPage();" title="' + escapeHtml(pinned ? t('Unpin') : t('Pin')) + '">' + (pinned ? UI_ICONS.pinFilled : UI_ICONS.pin) + '</button>' +
         '<button class="history-chat-action-btn" onclick="event.stopPropagation(); exportChatFromHistory(\'' + chatId + '\')" title="' + escapeHtml(t('Export')) + '">' + UI_ICONS.download + '</button>' +
         '<button class="history-chat-action-btn danger" onclick="event.stopPropagation(); deleteChat(\'' + chatId + '\', event)" title="' + escapeHtml(t('Delete')) + '">' + UI_ICONS.trash + '</button>' +
         '</div>';

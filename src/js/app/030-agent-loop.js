@@ -19,7 +19,24 @@ function _toolThrowToResult(toolName, e) {
     try { console.error('[agent-loop] tool "' + toolName + '" threw \u2014 recorded as a failed result instead of crashing the run', e); } catch (e0) {}
     return { success: false, error: msg, tool_threw: true };
 }
+// A synthetic card turn cannot act on reports: its prompt forbids prose and
+// its assistant rows are hidden. Do not register an awaiter there: the report
+// would settle that awaiter instead of taking the normal parent wake path.
+// Find the anchor of the actual tool call, not the volatile hook-start flag,
+// so replaying a persisted card batch cannot swallow the wake either.
+function _isAwaitInCardHook(toolName, messages, assistantMsgIndex) {
+    if (!/^(await_handle|await_any|await_all)$/.test(toolName) || !Array.isArray(messages)) return false;
+    for (var i = assistantMsgIndex - 1; i >= 0; i--) {
+        var row = messages[i];
+        if (row && row.role === 'user') return row.isHookMessage === true;
+    }
+    return false;
+}
 function executeToolWithInterrupt(streamingChatId, toolName, args, assistantMsgIndex, opts) {
+    var toolChat = typeof chats !== 'undefined' && chats[streamingChatId];
+    if (_isAwaitInCardHook(toolName, toolChat && toolChat.messages, assistantMsgIndex)) {
+        return Promise.resolve({ success: false, error: 'Do not retry this wait in the automatic card turn. Only make the requested card updates; delegated reports with parent wake enabled are handled outside this turn.' });
+    }
     var toolPromise;
     try { toolPromise = Promise.resolve(executeTool(toolName, args, assistantMsgIndex, opts)); }
     catch (eSync) { toolPromise = Promise.resolve(_toolThrowToResult(toolName, eSync)); }
@@ -961,13 +978,21 @@ function _pushEmptyResponseNudge(chat) {
 // The entry is kept and delivered as its own turn by the end-of-run follow-up
 // drain once the hook run ends. Set/cleared by runAgent (start / cleanup).
 var _hookRunDeferInjectionByChat = {};
-// True when the run about to start is a hook run: the last user row is a hook
-// row AND nothing follows it yet (a later run on the same row — e.g. the
-// follow-up that delivers the deferred user text — is not a hook run).
+// runAgent passes the latest user row. A durable tool result ends a batch,
+// not the hook turn; a new user or idle injection supplies the next anchor.
 function _isHookRunStart(chat, lastUserMsgIndex) {
     var msgs = (chat && chat.messages) || [];
-    return lastUserMsgIndex >= 0 && lastUserMsgIndex === msgs.length - 1
-        && !!msgs[lastUserMsgIndex] && msgs[lastUserMsgIndex].isHookMessage === true;
+    if (!msgs[lastUserMsgIndex] || msgs[lastUserMsgIndex].isHookMessage !== true) return false;
+    if (lastUserMsgIndex === msgs.length - 1) return true;
+    // A pending empty-response retry is not an answered non-tool hook.
+    var tail = msgs[msgs.length - 1];
+    if (tail.role === 'context' && tail._emptyNudge === true) return true;
+    for (var i = msgs.length - 1; i > lastUserMsgIndex; i--) {
+        var row = msgs[i];
+        if (row.role === 'user') return false;
+        if (row.role === 'assistant' && !row.isSummary && row.tool_calls && row.tool_calls.length) return true;
+    }
+    return false;
 }
 
 function flushPendingInjection(chat, opts) {

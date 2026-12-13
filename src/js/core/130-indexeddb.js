@@ -3007,7 +3007,8 @@ async function loadApiProviders() {
                         // GPT-6 Astra seeds (Codex bundled models.json; rows above
                         // chain-collapse to GPT-6.2 Sol).
                         { to: 'GPT-6.2 Sol (ChatGPT)', from: { name: 'GPT-6.1 Sol (ChatGPT)', model: 'gpt-6.1-sol', endpoint: 'https://chatgpt.com/backend-api/codex/responses', apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true } },
-                        { to: 'GPT-6.2 Astra (ChatGPT)', from: { name: 'GPT-6 Astra (ChatGPT)', model: 'gpt-6-astra', endpoint: 'https://chatgpt.com/backend-api/codex/responses', apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true } },
+                        { to: 'GPT-6.3 Astra (ChatGPT)', from: { name: 'GPT-6 Astra (ChatGPT)', model: 'gpt-6-astra', endpoint: 'https://chatgpt.com/backend-api/codex/responses', apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true } },
+                        { to: 'GPT-6.3 Astra (ChatGPT)', from: { name: 'GPT-6.2 Astra (ChatGPT)', model: 'gpt-6.2-astra', endpoint: 'https://chatgpt.com/backend-api/codex/responses', apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true } },
                         { to: 'GPT-6 Luna (ChatGPT)', from: { name: 'GPT-5.6 Luna (ChatGPT)', model: 'gpt-5.6-luna', endpoint: 'https://chatgpt.com/backend-api/codex/responses', apiKey: 'oauth', effort: 'medium', isChatGPTOAuth: true } },
                         // Sept 2026 model-list tidy-up: Opus 5 and Opus-4-8 retire
                         // into Opus 5.5, Fable 5 into Fable 5.1 (chain-collapsed

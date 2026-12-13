@@ -2053,6 +2053,13 @@ var _pauseToggleDesired = Object.create(null);
 // the parent-paused map. Latched per chat so the
 // retry chain below re-sends the same value.
 var _pauseTogglePropagate = Object.create(null);
+// PAUSE-SEND-LOST (D2): true when a Pause for chatId was issued after the
+// send whose own resume toggle got generation sendGen (null = the send is
+// posting synchronously, before any later toggle could exist).
+function _pausedSinceSendGen(chatId, sendGen) {
+    if (sendGen === null || sendGen === undefined || !chatId) return false;
+    return _pauseToggleDesired[chatId] === true && (_pauseToggleGen[chatId] || 0) > sendGen;
+}
 function pushPauseToggleToOffscreen(chatId, paused, _retries, _gen, propagate) {
     if (!chatId) return;
     // SWM14-F5: allocate/refresh the generation on a fresh call; drop a superseded
