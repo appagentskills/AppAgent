@@ -138,9 +138,11 @@ test('getTargetedToolPermission: iframe_tool unions every host it may hit; stric
                 instancePermissions:{'dev1.service-now.com':{tier:'dev',tools:{}},'prod.service-now.com':{tier:'manual',tools:{}}}});
             var T = function(tool, m, args, chat) { return f.m.getTargetedToolPermission(tool, m, chat || 'other', args); };
             var H = function(args, chat) { return f.m.resolvePermissionTargetHosts('iframe_tool', args, chat || 'other'); };
-            // Prod active: no iframe write is Dev-allowed, whatever tab/instance is named.
+            // Prod selected: a resolved browser tab decides, not the selection.
             assert.strictEqual((await T('iframe_tool','click',{action:'click',instance:'dev1',tab_id:7})).permission, 'ask', w+'fake instance on prod tab');
-            assert.strictEqual((await T('iframe_tool','click',{action:'click',tab_id:8})).permission, 'ask', w+'dev tab, prod active');
+            assert.strictEqual((await T('iframe_tool','click',{action:'click',tab_id:8})).permission, 'allow', w+'dev tab, prod active');
+            assert.strictEqual((await T('iframe_tool','click',{action:'click',tab_id:8,instance:'prod.service-now.com'})).permission, 'ask', w+'explicit prod still governs');
+            assert.deepStrictEqual(await H({action:'navigate',tab_id:8,url:'https://prod.service-now.com/x'}), ['prod.service-now.com','dev1.service-now.com']);
             assert.strictEqual((await T('iframe_tool','fill',{action:'fill'},'root')).permission, 'ask', w+'legacy chat pin ignored, prod active');
             assert.strictEqual((await T('iframe_tool','navigate',{action:'navigate',url:'/x',instance:'dev1'})).permission, 'allow', w+'navigate is a read');
             // servicenow_api routes by instance (unchanged).
@@ -159,7 +161,7 @@ test('getTargetedToolPermission: iframe_tool unions every host it may hit; stric
             active.id = 8;
             assert.deepStrictEqual(await H({action:'click'}, 'root'), ['dev1.service-now.com'], w+'no chat-pin candidates');
             // tab_id:"new" (navigate only) → only the URL host matters.
-            assert.deepStrictEqual(await H({action:'navigate',url:'https://dev1.service-now.com/x',tab_id:'new'}), ['dev1.service-now.com','dev1.service-now.com'], w+'new tab: url host only');
+            assert.deepStrictEqual(await H({action:'navigate',url:'https://dev1.service-now.com/x',tab_id:'new'}), ['dev1.service-now.com'], w+'new tab: url host only');
             assert.ok((await H({action:'click',tab_id:'abc'})).indexOf(null) !== -1, w+'invalid tab_id → unknown host');
             assert.strictEqual((await T('iframe_tool','click',{action:'click',instance:'prod.service-now.com'})).permission, 'ask', w+'instance only adds strictness');
             // M2: url OR pendingUrl on prod → ask; url empty but pendingUrl dev → allow.
@@ -188,6 +190,10 @@ test('getTargetedToolPermission: iframe_tool unions every host it may hit; stric
             active.id = 7;
             assert.strictEqual((await T('iframe_tool','click',{action:'click',tab_id:8},'root')).permission, 'allow', w+'full-tab tab_id dev');
             assert.ok((await H({action:'navigate',url:'/x',instance:'dev1'},'root')).indexOf('prod.service-now.com') === -1, w+'full-tab relative ignores stored base');
+            plat.instanceUrl = 'https://prod.service-now.com';
+            assert.deepStrictEqual(await H({action:'navigate',tab_id:8,url:'/x'}), ['prod.service-now.com','dev1.service-now.com']);
+            assert.deepStrictEqual(await H({action:'navigate',tab_id:8,url:'/x',instance:'dev1'}), ['dev1.service-now.com','dev1.service-now.com']);
+            plat.instanceUrl = 'https://dev1.service-now.com';
             // L1: a currentChatId pin (legacy targetTabId) no longer counts.
             f.m.__scope.currentChatId = 'pinprod'; f.g.chats.pinprod = {targetTabId:7}; active.id = 8;
             assert.strictEqual((await T('iframe_tool','click',{action:'click'},'root')).permission, 'allow', w+'L1 currentChatId pin ignored');

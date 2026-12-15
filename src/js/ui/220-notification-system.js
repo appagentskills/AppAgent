@@ -347,7 +347,7 @@ function shouldSendOsNotification() {
 // that lands while the user is present (panel visible + focused, idle < 15 s)
 // gets no OS notification, and if the user then walks away it never does. On
 // the transition to idle/locked (the same chrome.idle moment the Keep-awake
-// popup appears) replay ONE coalesced OS notification for every item that is
+// popup appears) replay a targeted OS notification for each item that is
 // still pending/unseen and was never OS-notified. Dedup across panels: every
 // OS send stamps a per-item marker in localStorage (shared by all extension
 // pages of this origin) and the replay skips stamped items, so N panels
@@ -400,6 +400,54 @@ function _osChatTitle(chatId) {
     if (!c || !c.title) return t('Chat');
     return c.title === 'New Chat' ? t('New Chat') : c.title;
 }
+function pendingPromptOsItem(promptId, chatId) {
+    var key = 'prompt:' + chatId + ':' + promptId;
+    if (_osNotifiedAt(key)) return null;
+    return { key: key, rank: 0, chatId: chatId, title: t('Input needed'), message: _osChatTitle(chatId) };
+}
+function notifyPendingPrompt(promptId, chatId) {
+    // Blocking input needs attention even while focused; background gates mode.
+    var item = pendingPromptOsItem(promptId, chatId);
+    if (item) dispatchOsItem(item);
+}
+var _osSending = new Set();
+function dispatchOsItem(it) {
+    if (_osSending.has(it.key)) return false;
+    // A separate short lease covers sibling panels before Chrome replies.
+    // Never use the delivery store for reservations; abandoned leases expire.
+    var lease = 'appagentOsSending:' + it.key;
+    var token = (Date.now() + 30000) + ':' + Math.random();
+    try {
+        if (parseInt(localStorage.getItem(lease), 10) > Date.now()) return false;
+        localStorage.setItem(lease, token);
+        if (localStorage.getItem(lease) !== token) return false;
+    } catch (ignore) {} // storage unavailable: page-local guard still applies
+    _osSending.add(it.key);
+    function settle(reply) {
+        try { return recordDelivery(reply); }
+        finally {
+            _osSending.delete(it.key);
+            try {
+                if (localStorage.getItem(lease) === token) localStorage.removeItem(lease);
+            } catch (ignore) {}
+        }
+    }
+    function recordDelivery(reply) {
+        // Silent is a preference, not delivery. Recheck mode on later replay.
+        if (reply && reply.status === 'silent') return false;
+        if (!reply || reply.status !== 'created') return false;
+        noteOsNotified(it.key);
+        if (it.remindKey) noteOsNotified(it.remindKey);
+        if (it.entry && it.entry.osEligible) it.entry.osNotified = true;
+        return true;
+    }
+    try {
+        var result = Platform.sendNotification({ title: it.title, message: it.message, chatId: it.chatId });
+        if (!result || typeof result.then !== 'function') return settle(result);
+        Promise.resolve(result).then(settle, function() { settle(null); });
+        return true; // dispatch count, not delivery count
+    } catch (err) { return settle(null); }
+}
 function replayMissedOsNotifications(opts) {
     var remind = !!(opts && opts.remind);
     var items = [];
@@ -426,6 +474,15 @@ function replayMissedOsNotifications(opts) {
         });
     } catch (e) {}
     try {
+        if (typeof pendingPromptResolvers !== 'undefined') {
+            Object.keys(pendingPromptResolvers).forEach(function(id) {
+                var chatId = pendingPromptResolvers[id].osChatId;
+                var item = chatId && pendingPromptOsItem(id, chatId);
+                if (item) items.push(item);
+            });
+        }
+    } catch (e) {}
+    try {
         var bells = (typeof listUnseenFinishedChats === 'function') ? listUnseenFinishedChats() : [];
         bells.forEach(function(b) {
             var key = 'finish:' + b.chatId;
@@ -437,23 +494,27 @@ function replayMissedOsNotifications(opts) {
     } catch (e) {}
     if (!items.length) return 0;
     items.sort(function(a, b) { return a.rank - b.rank; });
+    var dispatched = 0;
     items.forEach(function(it) {
-        noteOsNotified(it.key);
-        if (it.remindKey) noteOsNotified(it.remindKey);
-        if (it.entry && it.entry.osEligible) it.entry.osNotified = true;
+        if (dispatchOsItem(it)) dispatched++;
     });
-    var lines = items.slice(0, 4).map(function(it) { return it.message; });
-    if (items.length > 4) lines.push('…');
-    try {
-        Platform.sendNotification({ title: items[0].title, message: lines.join('\n'), chatId: items[0].chatId });
-    } catch (e) {}
-    return items.length;
+    return dispatched;
 }
 subscribeOsIdleState(function(state) {
     // 'idle' = the Keep-awake popup moment: also remind about approvals still
     // waiting (IDLE-REMIND). 'locked' only replays never-notified items.
     if (state === 'idle' || state === 'locked') replayMissedOsNotifications({ remind: state === 'idle' });
 });
+
+// Blocking approvals require attention even on a focused panel.
+function notifyPrimaryApproval(n) {
+    if (!n.osEligible || n.osNotified) return;
+    var key = _approvalOsKey(n);
+    if (_osNotifiedAt(key)) { n.osNotified = true; return; }
+    dispatchOsItem({ key: key, entry: n, chatId: n.chatId,
+        title: t('Tool needs approval'),
+        message: (n.statusMessage || t(n.toolName)) + ' — ' + (n.chatTitle === 'New Chat' ? t('New Chat') : n.chatTitle) });
+}
 
 // Show notification for tool approval with action button to go to the chat
 function showApprovalNotification(chatTitle, toolName, chatId, statusMessage, approvalIndex, args, opts) {
@@ -466,11 +527,13 @@ function showApprovalNotification(chatTitle, toolName, chatId, statusMessage, ap
             return n.chatId === chatId && n.approvalIndex === approvalIndex;
         });
     if (alreadyQueued || alreadyShowing) {
-        // IDLE-REPLAY: a primary copy landing on an existing fan-out entry
-        // makes it eligible for the idle replay (arrival send is skipped).
+        // Only the first promotion of a secondary copy triggers delivery.
         if (!(opts && opts.osNotify === false)) {
             approvalNotificationQueue.concat(Array.isArray(currentApprovalNotification) ? currentApprovalNotification : []).forEach(function(n) {
-                if (n.chatId === chatId && n.approvalIndex === approvalIndex) n.osEligible = true;
+                if (n.chatId === chatId && n.approvalIndex === approvalIndex && !n.osEligible) {
+                    n.osEligible = true;
+                    notifyPrimaryApproval(n);
+                }
             });
         }
         return;
@@ -492,26 +555,7 @@ function showApprovalNotification(chatTitle, toolName, chatId, statusMessage, ap
     var newNotification = { chatTitle: chatTitle, toolName: toolName, chatId: chatId, statusMessage: statusMessage, approvalIndex: approvalIndex, toolCallId: toolCallId, args: args,
         osEligible: !(opts && opts.osNotify === false), osNotified: false };
 
-    // OS notification so the user knows a tool needs approval: shared rule
-    // (away = hidden OR window unfocused OR machine idle/locked >= 15 s).
-    if (shouldSendOsNotification()) {
-        // AB (OS-notification dedup): the SW broadcasts approval prompts to
-        // EVERY panel — only the PRIMARY copy may fire the OS notification
-        // (opts.osNotify === false on fan-out / re-delivery / rebind copies),
-        // otherwise N hidden panels fire N duplicates. Callers that pass no
-        // opts (chat-open resurface, watchdog, page-local approvals) keep
-        // today's behavior. The tab-title flash below stays per-panel: each
-        // hidden tab flashing its own title is signal, not noise.
-        if (!(opts && opts.osNotify === false)) {
-            Platform.sendNotification({
-                title: t('Tool needs approval'),
-                message: (statusMessage || t(toolName)) + ' — ' + (chatTitle === 'New Chat' ? t('New Chat') : chatTitle),
-                chatId: chatId
-            });
-            newNotification.osNotified = true;
-            noteOsNotified(_approvalOsKey(newNotification));
-        }
-    }
+    notifyPrimaryApproval(newNotification);
     if (document.hidden) {
         // Flash the tab title until the approval is handled or the tab
         // becomes visible (ui/225-approval-attention.js). Hidden tabs only.

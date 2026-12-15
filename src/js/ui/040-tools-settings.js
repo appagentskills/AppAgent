@@ -318,9 +318,9 @@ function renderSettingsPage() {
         '</div>' +
         '<div class="settings-page-section">' +
             '<div class="settings-page-section-title">' + UI_ICONS.stats + ' ' + t('Context Window & Token Budgets') + '</div>' +
-            '<div class="settings-page-row-hint" style="margin-bottom: var(--space-6);">' + t('Assumed context window for all models. At 50% usage, agents get a warning with every tool result \u2014 the main agent is nudged to delegate to sub-agents; sub-agents are nudged to wrap up and report to their parent suggesting a handoff. At 100% there is no hard stop, but the agent is urged to stop and report to the user (main agent) or to its parent (sub-agent).') + '</div>' +
+            renderContextControls() +
             '<div class="settings-page-row">' +
-                '<div><div class="settings-page-row-label">' + t('Context Window (tokens)') + '</div><div class="settings-page-row-hint">' + t('Default: 200000') + '</div></div>' +
+                '<div><div class="settings-page-row-label">' + t('Default Max context (tokens)') + '</div><div class="settings-page-row-hint">' + t('Default: 200000 · When enabled, context compaction runs after a completed turn at 90% of the active context limit.') + '</div></div>' +
                 '<div class="settings-input-group">' +
                     '<input type="number" id="settings-page-context-window" class="settings-number-input" min="' + SETTINGS_NUMBER_LIMITS.contextWindow.min + '" max="' + SETTINGS_NUMBER_LIMITS.contextWindow.max + '" step="1000" value="' + getAssumedContextTokens() + '" onchange="updateAssumedContextTokensFromSettings(this.value)" />' +
                     '<span class="settings-input-suffix">' + t('tokens') + '</span>' +
@@ -2955,6 +2955,8 @@ function showAddApiProviderModal(editingProvider) {
     
     var isEditing = !!editingProvider;
     var originalName = isEditing ? editingProvider.name : '';
+    var originalKey = isEditing ? contextProviderKey(null, editingProvider) : null;
+    var initialLimit = originalKey && modelContextLimits[originalKey];
     var provider = editingProvider || {
         name: '',
         model: '',
@@ -3069,6 +3071,11 @@ function showAddApiProviderModal(editingProvider) {
                     '</div>' +
                 '</div>' +
                 '<div class="form-field">' +
+                    '<label class="form-label">' + t('Max context (tokens)') + '</label>' +
+                    '<input type="number" id="provider-context-limit" class="form-input" min="1000" max="10000000" step="1000" placeholder="' + getAssumedContextTokens() + '" value="' + (Number.isInteger(initialLimit) ? initialLimit : '') + '">' +
+                    '<div class="settings-page-row-hint">' + t('Blank uses the default context window. Compaction runs at 90% of this limit.') + '</div>' +
+                '</div>' +
+                '<div class="form-field">' +
                     '<label class="form-label">' + t('Reasoning Effort') + '</label>' +
                     '<div class="model-menu-effort modal-effort">' +
                         '<div class="model-menu-effort-track" id="modal-effort-track" style="--pos: ' + (effortIdx / 5) + '">' + effortDots +
@@ -3088,6 +3095,8 @@ function showAddApiProviderModal(editingProvider) {
             '</div>' +
         '</div>';
     
+    if (originalKey) overlay.querySelector('#provider-context-limit').originalProvider = {name: editingProvider.name, model: editingProvider.model, creationId: editingProvider.creationId};
+    if (originalKey) overlay.querySelector('#provider-context-limit').dataset.originalKey = originalKey;
     document.body.appendChild(overlay);
     // Offer the live ChatGPT/Codex catalog when the ChatGPT Subscription radio
     // is preselected (async, race-guarded — see refreshCodexModelOptions).
@@ -3261,6 +3270,13 @@ async function saveApiProviderFromModal(originalName) {
     var selectedEp = !isOAuth ? getLlmEndpointById(endpointSelect ? endpointSelect.value : '') : null;
     var effortField = document.getElementById('provider-effort');
     var effort = effortField ? effortField.value : '';
+    var contextField = document.getElementById('provider-context-limit');
+    var contextRaw = contextField ? contextField.value.trim() : '';
+    var contextNum = contextRaw ? Number(contextRaw) : NaN;
+    if (contextRaw && (!Number.isInteger(contextNum) || contextNum < 1000 || contextNum > 10000000)) {
+        showSnackbar(t('Max context must be a whole number between 1000 and 10000000 tokens'), 'error');
+        return;
+    }
 
     if (!name || !model) {
         showSnackbar(t('Please fill in all required fields (Name, Model ID)'), 'error');
@@ -3307,9 +3323,20 @@ async function saveApiProviderFromModal(originalName) {
     if (providerField && !isOAuth) provider.provider = providerField;
     if (effort) provider.effort = effort;
 
+    // Max context override: keyed by the FINAL saved provider/model (a rename
+    // or model change moves the override to the new key; blank = default).
+    var oldKey = originalName && contextField && contextField.dataset.originalKey;
+    var newKey = contextField && contextProviderKey(null, provider);
+
     try {
-        await saveApiProvider(provider, originalName || null);
+        await saveApiProvider(provider, originalName || null, newKey ? {
+            originalId: contextField.originalProvider && contextField.originalProvider.creationId,
+            oldKey: oldKey, newKey: newKey, baseline: Number(contextField.defaultValue) || null, limit: contextRaw ? contextNum : null
+        } : null);
     } catch (e) {
+        if (contextField && e && e.latestLimit !== undefined) {
+            contextField.defaultValue = contextField.value = e.latestLimit || '';
+        }
         console.error('Failed to save API provider:', e);
         showSnackbar(t('Could not save provider: {error}', {error: String(e && e.message)}), 'error');
         return; // keep modal open with the user's input intact
@@ -3319,6 +3346,7 @@ async function saveApiProviderFromModal(originalName) {
         saveProviderToStorage();
         updateModelDisplay();
     }
+    if (newKey) updateContextIndicator();
     closeApiProviderModal();
     renderLlmEndpointsList(); // S8A-04: refresh the endpoints' "N models" tags
     renderApiProvidersList();
@@ -3336,11 +3364,13 @@ function editApiProvider(providerName) {
 // the settings list's trash button; the modal only closes once the user
 // confirms (cancelling the confirm keeps the edit modal open, untouched).
 async function deleteApiProviderFromModal(providerName) {
+    var field = document.getElementById('provider-context-limit');
+    var expected = field && field.originalProvider;
     var provider = apiProviders.find(function(p) { return p.name === providerName; });
     if (!provider) return;
     if (await showConfirmModal(t('Delete Model'), t('Delete model "{name}"? This cannot be undone.', { name: escapeHtml(provider.name) }), 'danger')) {
         closeApiProviderModal();
-        await deleteApiProviderAndRefresh(providerName);
+        await deleteApiProviderAndRefresh(providerName, expected);
     }
 }
 
@@ -3349,17 +3379,17 @@ async function confirmDeleteApiProvider(providerName) {
     if (!provider) return;
     
     if (await showConfirmModal(t('Delete Provider'), t('Delete provider "{name}"? This cannot be undone.', { name: escapeHtml(provider.name) }), 'danger')) {
-        await deleteApiProviderAndRefresh(providerName);
+        await deleteApiProviderAndRefresh(providerName, provider);
     }
 }
 
-async function deleteApiProviderAndRefresh(providerName) {
+async function deleteApiProviderAndRefresh(providerName, expected) {
     var wasCurrent = currentProvider === providerName;
     var replacement = wasCurrent
         ? (apiProviders.length > 1 ? apiProviders.find(function(p) { return p.name !== providerName; }).name : 'Opus 5.5')
         : currentProvider;
     try {
-        await deleteApiProvider(providerName);
+        await deleteApiProvider(providerName, expected);
     } catch (e) {
         console.error('Failed to delete API provider:', e);
         showSnackbar(t('Could not delete provider: {error}', {error: (e && e.message) || t('storage transaction failed')}), 'error');
@@ -3867,4 +3897,13 @@ function updateAllButtonStates() {
     if (typeof mountSharedPageHeader === 'function') {
         try { mountSharedPageHeader(currentView); } catch (e) {}
     }
+}
+
+function renderContextControls() {
+    return '<label class="settings-page-row"><span>' + t('Automatically compact context') + '</span><input type="checkbox" ' + (autoContextEnabled ? 'checked' : '') + ' onchange="saveAutoContext(this.checked)"></label>';
+}
+
+async function saveAutoContext(enabled) {
+    await setSetting('autoContextEnabled', enabled);
+    autoContextEnabled = enabled;
 }

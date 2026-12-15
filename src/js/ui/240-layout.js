@@ -509,42 +509,21 @@ function updateContextIndicator() {
     var fill = document.getElementById('context-fill');
     if (!indicator || !fill) return;
 
-    // Get last known input_tokens from most recent assistant message with metrics (skip aggregate totals)
-    var totalTokens = 0;
-    var estimated = false;
     var chat = chats[currentChatId];
-    if (chat && chat.messages) {
-        for (var i = chat.messages.length - 1; i >= 0; i--) {
-            var m = chat.messages[i];
-            // Skip aggregate metrics (Total X calls) - we want the last individual call
-            if (m.role === 'assistant' && m.metrics && !m.metrics.isAggregate) {
-                if (m.metrics.input_tokens) { totalTokens = m.metrics.input_tokens; break; }
-                // Provider returned no usage (e.g. LM Studio): our estimate
-                // (est_input_tokens, app/010-llm-streaming.js applyUsageEstimates).
-                if (m.metrics.est_input_tokens) { totalTokens = m.metrics.est_input_tokens; estimated = true; break; }
-            }
-        }
-    }
+    var usage = committedContextUsage(chat);
+    var totalTokens = usage.tokens;
+    var estimated = usage.estimated;
 
-    // Fall back to the per-call estimate the agent loop stores on the chat
-    // row (app/030-agent-loop.js) — covers chats whose metrics rows were
-    // trimmed but whose _ctxTokens survived the last run.
-    if (!totalTokens && chat && typeof chat._ctxTokens === 'number') {
-        totalTokens = chat._ctxTokens;
-    }
-
-    // Fixed assumed context window for ALL models — user-editable global
-    // setting, default 200k (getAssumedContextTokens in core/030-config.js).
-    // Per-model windows are no longer tracked.
-    var contextLimit = (typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000;
+    // Use the effective model window, falling back to the global assumption.
+    var contextLimit = typeof chatContextLimit === 'function' ? chatContextLimit(chat) : ((typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000);
 
     // Item 8: the unsent draft counts toward the next request.
     var draftInput = document.getElementById('message-input');
     var draftTokens = (typeof composerDraftTokens === 'function' && draftInput) ? composerDraftTokens(draftInput.value) : 0;
-    totalTokens += draftTokens;
+    var projectedTokens = totalTokens + draftTokens;
 
     // Hide indicator if tokens < 10k (for new/empty chats)
-    if (totalTokens < 10000) {
+    if (projectedTokens < Math.min(10000, contextLimit * 0.1)) {
         indicator.style.display = 'none';
         return;
     }
@@ -552,7 +531,7 @@ function updateContextIndicator() {
     // Show indicator when >= 10k tokens
     indicator.style.display = 'flex';
 
-    var percentage = Math.min(100, Math.round((totalTokens / contextLimit) * 100));
+    var percentage = Math.min(100, Math.floor(totalTokens * 100 / contextLimit));
     fill.setAttribute('stroke-dasharray', percentage + ', 100');
     indicator.setAttribute('data-percentage', percentage);
 
@@ -592,12 +571,12 @@ function updateContextIndicator() {
     indicator.setAttribute('aria-label', showContinue ? continueText : t('Summarize and start new chat'));
 
     // Show percentage and token count in tooltip
-    var tokenDisplay = (estimated ? '~' : '') + (totalTokens >= 1000 ? Math.round(totalTokens / 1000) + 'k' : totalTokens);
+    var tokenDisplay = (estimated ? '~' : '') + totalTokens.toLocaleString() + ' / ' + contextLimit.toLocaleString();
+    indicator.title = t('{percent}% context used ({tokens} tokens)', { percent: percentage, tokens: tokenDisplay });
     if (draftTokens > 0) {
-        var draftDisplay = draftTokens >= 1000 ? Math.round(draftTokens / 1000) + 'k' : draftTokens;
-        indicator.title = t('{percent}% context used ({tokens} tokens, incl. ~{draft} in draft)', { percent: percentage, tokens: tokenDisplay, draft: draftDisplay });
-    } else {
-        indicator.title = t('{percent}% context used ({tokens} tokens)', { percent: percentage, tokens: tokenDisplay });
+        indicator.title += ' · ' + t('With draft: ~{percent}% ({tokens} tokens)', {
+            percent: Math.floor(projectedTokens * 100 / contextLimit), tokens: projectedTokens.toLocaleString()
+        });
     }
     // Narrow composer shows the pill as ring + % only: keep the action in the tooltip.
     if (showContinue) indicator.title = indicator.title + ' · ' + continueText;

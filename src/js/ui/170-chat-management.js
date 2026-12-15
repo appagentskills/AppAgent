@@ -1442,7 +1442,7 @@ function continueChatBlockReason(chat, chatId) {
 }
 
 // Summarize current conversation and start a new chat with the summary
-async function summarizeAndStartNewChat() {
+async function summarizeAndStartNewChat(autoAnswer) {
     var chat = chats[currentChatId];
     var block = continueChatBlockReason(chat, currentChatId);
     if (block === 'subagent') {
@@ -1456,7 +1456,10 @@ async function summarizeAndStartNewChat() {
         else showSnackbar(t('This chat was already continued in a new chat'), 'warning');
         return;
     }
-    if (!chat || !chat.messages || chat.messages.length < 3) {
+    var pair = chat && chat.messages;
+    var verifiedPair = autoAnswer && pair && pair.length === 2 && pair[1] === autoAnswer &&
+        autoAnswer.role === 'assistant' && !autoAnswer.isSummary && !autoAnswer.tool_calls?.length && _isTypedUserMessage(pair[0]);
+    if (!pair || (pair.length < 3 && !verifiedPair)) {
         showSnackbar(t('Not enough conversation to summarize'), 'warning');
         return;
     }
@@ -2633,3 +2636,23 @@ function deleteChatFromSidebar() {
     if (!currentChatId) return;
     deleteChat(currentChatId, { stopPropagation: function() {} });
 }
+
+// The manual flow operates on the selected chat. Never steal focus to compact.
+function autoContinueCompletedChat(e) {
+    if (!e || e.reason !== 'completed' || e.isPaused || e.hasError || e.chatId !== currentChatId || pendingSummaryRequest) return;
+    var id = e.chatId, chat = chats[id];
+    if (!chat || !autoContextEnabled || continueChatBlockReason(chat, id)) return;
+    var ms = chat.messages || [];
+    var last = ms[ms.length - 1];
+    if (!last || last.role !== 'assistant' || last.isSummary || last.tool_calls?.length) return;
+    // Require a genuine user turn; don't roll over the generated continuation seed repeatedly.
+    var user = ms.slice().reverse().find(function(m) { return m.role === 'user'; });
+    if (!user || user.isSummaryRequest || !_isTypedUserMessage(user)) return;
+    var tokens = committedContextUsage(chat).tokens;
+    if (!contextDue(tokens, chatContextLimit(chat), autoContextEnabled)) return;
+    setTimeout(function() {
+        if (currentChatId !== id || chats[id] !== chat || chat.messages.at(-1) !== last || runningChatIds[id] || isChatPaused(id) || pendingSummaryRequest || !autoContextEnabled || continueChatBlockReason(chat,id)) return;
+        return summarizeAndStartNewChat(last).catch(function(err) { console.warn('[auto-context]', err); });
+    }, 250);
+}
+if (typeof AgentEvents !== 'undefined') AgentEvents.on('runFinished', autoContinueCompletedChat);

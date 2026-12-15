@@ -88,8 +88,8 @@ var SUBAGENT_POOL_QUOTA_FALLBACK_MS = 15 * 60 * 1000;
 // getAssumedContextTokens in core/030-config.js — 030 loads before this
 // file in BOTH bundles, and _subAssumedContextTokens() reads it at call
 // time with a hard 200k fallback.
-function _subAssumedContextTokens() {
-    return (typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000;
+function _subAssumedContextTokens(chatId) {
+    return typeof chatContextLimit === 'function' ? chatContextLimit(typeof chats !== 'undefined' && chats[chatId]) : ((typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000);
 }
 var SUBAGENT_SATURATION_RATIO       = 0.5;
 // #3 (Phase 4, flag P4_SUB_SATURATION_HARDSTOP): a sub at >= HARDSTOP_PCT of
@@ -6376,7 +6376,7 @@ function _markErrored(agentId, errMsg) {
 // (_subAssumedContextTokens — user-editable setting, model-independent).
 function _saturationInfo(rec) {
     var contextTokens = (rec && rec.last_input_tokens) || 0;
-    var assumedCtx = _subAssumedContextTokens();
+    var assumedCtx = _subAssumedContextTokens(rec && rec.chat_id);
     return {
         context_tokens: contextTokens,
         context_pct: Math.round(100 * contextTokens / assumedCtx),
@@ -6390,7 +6390,7 @@ function _saturationInfo(rec) {
 function _saturationWarning(rec) {
     var s = _saturationInfo(rec);
     if (!s.saturated) return null;
-    return 'Recipient sub is at ~' + s.context_pct + '% of the assumed 200k context window ('
+    return 'Recipient sub is at ~' + s.context_pct + '% of its context window ('
         + Math.round(s.context_tokens / 1000) + 'k tokens) — per the WORKER SATURATION rule,'
         + ' spawn a fresh sub seeded (in its spawn instructions) with a handover instead of piling on.';
 }

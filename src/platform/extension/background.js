@@ -2515,26 +2515,33 @@ function seedNotificationModeOnInstall(details) {
 }
 self.seedNotificationModeOnInstall = seedNotificationModeOnInstall;
 if (chrome.runtime && chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(seedNotificationModeOnInstall);
-function appagentCreateNotification(title, message, chatId) {
+function appagentCreateNotification(title, message, chatId, respond) {
+    function finish(status) { if (respond) respond({ status: status }); }
     // 'appagent-' prefix is REQUIRED (onClicked below filters on it). Random
     // suffix: two notifications in the same millisecond would share an id and
     // Chrome silently REPLACES the first (concurrent chats can finish together).
     // The id is returned synchronously; the mode check is async.
     var id = 'appagent-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
     var show = function(mode) {
-        if (mode === 'silent') return;
-        if (chatId) {
-            _notifChatIds[id] = chatId;
-            try { var o = {}; o[_notifStorageKey(id)] = chatId; chrome.storage.session.set(o); } catch (e) {}
+        if (mode === 'silent') return finish('silent');
+        try {
+            var creation = chrome.notifications.create(id, {
+                type: 'basic', iconUrl: 'icons/AppAgentIconStarOnly_128.png',
+                title: title || 'AppAgent', message: message || ''
+            });
+        } catch (err) { return finish('failed'); }
+        function onCreated(created) {
+            if (created !== id) return finish('failed');
+            if (chatId) {
+                _notifChatIds[id] = chatId;
+                try { var o = {}; o[_notifStorageKey(id)] = chatId; chrome.storage.session.set(o); } catch (e) {}
+            }
+            finish('created');
+            if (mode === 'sound') _playNotificationChimeNow();
         }
-        chrome.notifications.create(id, {
-            type: 'basic',
-            iconUrl: 'icons/AppAgentIconStarOnly_128.png',
-            title: title || 'AppAgent',
-            message: message || ''
-        });
-        // Chrome plays no sound for notifications (the OS may or may not).
-        if (mode === 'sound') _playNotificationChimeNow();
+        // Legacy fire-and-forget callers have no acknowledgment channel.
+        if (!respond && !creation) return onCreated(id);
+        Promise.resolve(creation).then(onCreated, function() { finish('failed'); });
     };
     try {
         chrome.storage.local.get(['notificationMode', 'approvalSoundEnabled'], function(d) {
@@ -2647,8 +2654,8 @@ chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
     // Show browser notification (from app when agent finishes in background)
     if (message.type === 'show-notification') {
         // chatId is kept so the click can open that chat (onClicked above).
-        appagentCreateNotification(message.title, message.message, message.chatId || '');
-        return;
+        appagentCreateNotification(message.title, message.message, message.chatId || '', sendResponse);
+        return true;
     }
 
     // Offscreen helper relays a sandbox-bound tool call back to the SW

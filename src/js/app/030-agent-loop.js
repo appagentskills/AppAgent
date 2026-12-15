@@ -1,3 +1,11 @@
+function latestUserIsHook(chat) {
+    var rows = chat && chat.messages || [];
+    for (var i = rows.length - 1; i >= 0; i--) {
+        if (rows[i] && rows[i].role === 'user') return !!rows[i].isHookMessage;
+    }
+    return false;
+}
+
 // PR1: visibility / window-focus tracking + _hiddenDuringRun map moved to
 // src/js/app/035-agent-events.js (notifyFinish handler). The agent loop is
 // DOM-free; UI side effects live in 035.
@@ -162,22 +170,9 @@ function appendNoticeToContent(content, notice, key) {
     return content + '\n\n' + notice;
 }
 
-// Latest context occupancy for a chat: the newest non-aggregate assistant
-// message's reported input_tokens — the same scan the sub-agent nudge below
-// and updateContextIndicator (ui/240-layout.js) use. Returns 0 when no
-// assistant message carries metrics yet (first turns) — callers treat 0 as
-// "unknown, no warning".
+// Share the meter's committed occupancy, never its draft projection.
 function getChatContextTokens(chat) {
-    if (!chat || !chat.messages) return 0;
-    for (var i = chat.messages.length - 1; i >= 0; i--) {
-        var m = chat.messages[i];
-        // Real usage first; else our estimate (providers with no usage,
-        // app/010-llm-streaming.js applyUsageEstimates).
-        if (m && m.role === 'assistant' && m.metrics && !m.metrics.isAggregate && (m.metrics.input_tokens || m.metrics.est_input_tokens)) {
-            return m.metrics.input_tokens || m.metrics.est_input_tokens;
-        }
-    }
-    return 0;
+    return committedContextUsage(chat).tokens;
 }
 
 // Escalating context-occupancy warning appended to EVERY tool result once
@@ -196,7 +191,7 @@ function getChatContextTokens(chat) {
 // tool-result write sites via appendNoticeToContent.
 function appendContextNotice(chat, content) {
     try {
-        var limit = (typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000;
+        var limit = typeof chatContextLimit === 'function' ? chatContextLimit(chat) : ((typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000);
         var tokens = getChatContextTokens(chat);
         if (!limit || !tokens) return content;
         var pct = Math.round(100 * tokens / limit);
@@ -250,7 +245,7 @@ function maybeSubSaturationHardStop(chat, streamingChatId) {
     try {
         if (!chat || !chat.isSubAgent || !chat.messages) return null;
         if (typeof getP4Flag !== 'function' || !getP4Flag('P4_SUB_SATURATION_HARDSTOP')) return null;
-        var _hsLimit = (typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000;
+        var _hsLimit = typeof chatContextLimit === 'function' ? chatContextLimit(chat) : ((typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000);
         var _hsTokens = getChatContextTokens(chat);
         if (!_hsLimit || !_hsTokens) return null;
         var _hsPct = Math.round(100 * _hsTokens / _hsLimit);
@@ -2574,13 +2569,7 @@ async function runAgent(overrideChatId) {
     // message into the hook run, the answer the user is actually waiting for
     // would otherwise finish under the hook flag and its notification /
     // unseen bell would be wrongly suppressed (036:notifyFinish gates).
-    var _lastUserMsgForHook = null;
-    if (chat && chat.messages) {
-        for (var _hui = chat.messages.length - 1; _hui >= 0; _hui--) {
-            if (chat.messages[_hui].role === 'user') { _lastUserMsgForHook = chat.messages[_hui]; break; }
-        }
-    }
-    var wasSilentHook = _hadSilentHookFlag && !!(_lastUserMsgForHook && _lastUserMsgForHook.isHookMessage);
+    var wasSilentHook = _hadSilentHookFlag && latestUserIsHook(chat);
     // If a silent hook was running for THIS chat, tell the page to clear its
     // mirrored per-chat flag so the upcoming runFinished render shows the real
     // final state. Emitted BEFORE runFinished so the port preserves ordering
@@ -2730,7 +2719,8 @@ async function runAgent(overrideChatId) {
             }
         } catch (e) { _suppressNotifyFinish = false; }
     }
-    if (!_suppressNotifyFinish) {
+    // A waking child cannot guarantee recovery from an API error.
+    if (!_suppressNotifyFinish || (_runApiError && !_followUpScheduled)) {
         AgentEvents.emit('notifyFinish', {
             chatId: streamingChatId,
             isPaused: isChatPaused(streamingChatId),

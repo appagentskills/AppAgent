@@ -10,6 +10,7 @@ function makeIdleReplayEnv() {
     var store = {};
     var localStorage = {
         getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+        removeItem: function(k) { delete store[k]; },
         setItem: function(k, v) { store[k] = String(v); }
     };
     var notes = [];
@@ -28,7 +29,7 @@ async function loadPanel(env, chats, extra) {
         localStorage: env.localStorage,
         chats: chats, currentChatId: 'focused', currentView: 'chat',
         t: function(s) { return s; },
-        Platform: { sendNotification: function(o) { env.notes.push(o); } },
+        Platform: { sendNotification: function(o) { env.notes.push(o); return Promise.resolve({status: 'created'}); } },
         setTimeout: function() { return 1; }, clearTimeout: noop
     };
     Object.keys(extra || {}).forEach(function(k) { g[k] = extra[k]; });
@@ -48,11 +49,11 @@ describe('IDLE-REPLAY: missed OS notifications fire when the user goes idle', fu
         p.approvalNotificationQueue.push(approvalEntry());
         env.idle.fire('active'); // no-op transition guard
         assert.strictEqual(env.notes.length, 0, 'nothing while active');
-        env.idle.fire('idle');
+        env.idle.fire('idle'); await Promise.resolve();
         assert.deepStrictEqual(env.notes, [{ title: 'Tool needs approval', message: 'Updating incident \u2014 Deploy', chatId: 'c1' }]);
         env.idle.fire('locked');
         env.idle.fire('active');
-        env.idle.fire('idle');
+        env.idle.fire('idle'); await Promise.resolve();
         assert.strictEqual(env.notes.length, 1, 'same idle burst (inside the remind gap): no second toast');
         assert.strictEqual(p.approvalNotificationQueue[0].osNotified, true);
     }, { tags: ['unit'], timeout: 4000 });
@@ -63,16 +64,16 @@ describe('IDLE-REPLAY: missed OS notifications fire when the user goes idle', fu
         // Already OS-notified at arrival (user was in another window).
         p.approvalNotificationQueue.push(approvalEntry({ osNotified: true }));
         p.noteOsNotified('approval:c1:tc1');
-        env.idle.fire('idle');
+        env.idle.fire('idle'); await Promise.resolve();
         assert.deepStrictEqual(env.notes, [{ title: 'Tool needs approval', message: 'Updating incident \u2014 Deploy', chatId: 'c1' }]);
-        env.idle.fire('active'); env.idle.fire('idle');
+        env.idle.fire('active'); env.idle.fire('idle'); await Promise.resolve();
         assert.strictEqual(env.notes.length, 1, 'deduped inside the gap (another panel / same idle event)');
         // Next real idle period (>= 15 s later): age the remind marker past the gap.
         var st = JSON.parse(env.store.appagentOsNotified);
         st['remind:approval:c1:tc1'] -= 20000;
         env.store.appagentOsNotified = JSON.stringify(st);
         p._osNotifiedMem['remind:approval:c1:tc1'] -= 20000;
-        env.idle.fire('active'); env.idle.fire('idle');
+        env.idle.fire('active'); env.idle.fire('idle'); await Promise.resolve();
         assert.strictEqual(env.notes.length, 2, 'one reminder per idle period');
         env.idle.fire('locked');
         assert.strictEqual(env.notes.length, 2, 'locked never reminds');
@@ -86,7 +87,7 @@ describe('IDLE-REPLAY: missed OS notifications fire when the user goes idle', fu
         a.noteOsNotified('approval:c1:tc1');
         a.approvalNotificationQueue.push(approvalEntry({ osNotified: true }));
         b.approvalNotificationQueue.push(approvalEntry({ osEligible: false }));
-        env.idle.fire('idle');
+        env.idle.fire('idle'); await Promise.resolve();
         assert.strictEqual(env.notes.length, 1);
     }, { tags: ['unit'], timeout: 4000 });
 
@@ -94,30 +95,34 @@ describe('IDLE-REPLAY: missed OS notifications fire when the user goes idle', fu
         var env = makeIdleReplayEnv();
         var p = await loadPanel(env, {});
         p.approvalNotificationQueue.push(approvalEntry({ osEligible: false }));
-        p.approvalNotificationQueue.push(approvalEntry({ toolCallId: 'tc2', approvalIndex: 4, osNotified: true }));
+        p.approvalNotificationQueue.push(approvalEntry({ toolCallId: 'tc2', statusMessage: 'Second', approvalIndex: 4, osNotified: true }));
         p.approvalNotificationQueue.push(approvalEntry({ toolCallId: 'tc3', approvalIndex: 5 }));
         p._dismissedApprovalKeys['c1:5'] = true;
         env.idle.fire('locked');
         assert.deepStrictEqual(env.notes, []);
-        env.idle.fire('active'); env.idle.fire('idle');
-        assert.strictEqual(env.notes.length, 1, 'idle reminds the two live approvals in one coalesced toast');
-        assert.deepStrictEqual(env.notes[0].message.split('\n').length, 2, 'dismissed approval excluded');
+        env.idle.fire('active'); env.idle.fire('idle'); await Promise.resolve();
+        assert.deepStrictEqual(env.notes, [
+            { title: 'Tool needs approval', message: 'Updating incident — Deploy', chatId: 'c1' },
+            { title: 'Tool needs approval', message: 'Second — Deploy', chatId: 'c1' }
+        ], 'one per live approval, dismissed excluded');
+        assert.strictEqual(p.replayMissedOsNotifications({remind:true}), 0);
     }, { tags: ['unit'], timeout: 4000 });
 
-    test('unseen bell replays; one coalesced notification lists approvals first, then bells', async function() {
+    test('unseen bell replays; distinct targets ordered approval, error, finish', async function() {
         var env = makeIdleReplayEnv();
         var chats = { c1: { id: 'c1', title: 'Deploy', messages: [] }, c2: { id: 'c2', title: 'Build', messages: [] }, c3: { id: 'c3', title: 'New Chat', messages: [] } };
         var p = await loadPanel(env, chats);
         p.noteChatFinishedUnseen('c2', false);
         p.noteChatFinishedUnseen('c3', true);
         p.approvalNotificationQueue.push(approvalEntry());
-        env.idle.fire('idle');
-        assert.strictEqual(env.notes.length, 1, 'coalesced into ONE notification');
-        assert.strictEqual(env.notes[0].title, 'Tool needs approval');
-        assert.strictEqual(env.notes[0].chatId, 'c1');
-        assert.deepStrictEqual(env.notes[0].message.split('\n'), ['Updating incident \u2014 Deploy', 'New Chat', 'Build']);
-        env.idle.fire('active'); env.idle.fire('idle');
-        assert.strictEqual(env.notes.length, 1, 'bells are marked notified too');
+        env.idle.fire('idle'); await Promise.resolve();
+        assert.deepStrictEqual(env.notes, [
+            { title: 'Tool needs approval', message: 'Updating incident — Deploy', chatId: 'c1' },
+            { title: 'Agent stopped — error', message: 'New Chat', chatId: 'c3' },
+            { title: 'Agent finished', message: 'Build', chatId: 'c2' }
+        ]);
+        env.idle.fire('active'); env.idle.fire('idle'); await Promise.resolve();
+        assert.strictEqual(env.notes.length, 3, 'bells are marked notified too');
     }, { tags: ['unit'], timeout: 4000 });
 
     test('bell already OS-notified at finish (marker) is skipped; sub-agent and focused chats never bell', async function() {
@@ -128,7 +133,7 @@ describe('IDLE-REPLAY: missed OS notifications fire when the user goes idle', fu
         p.noteChatFinishedUnseen('c2', false);
         p.noteChatFinishedUnseen('sub', false);
         p.noteChatFinishedUnseen('focused', false);
-        env.idle.fire('idle');
+        env.idle.fire('idle'); await Promise.resolve();
         assert.deepStrictEqual(env.notes, []);
     }, { tags: ['unit'], timeout: 4000 });
 
@@ -139,8 +144,10 @@ describe('IDLE-REPLAY: missed OS notifications fire when the user goes idle', fu
         var b = await loadPanel(env, chats);
         a.noteChatFinishedUnseen('c2', false);
         b.noteChatFinishedUnseen('c2', false);
-        env.idle.fire('idle');
+        env.idle.fire('idle'); await Promise.resolve();
         assert.deepStrictEqual(env.notes, [{ title: 'Agent finished', message: 'Build', chatId: 'c2' }]);
+        assert.strictEqual(env.store['appagentOsSending:finish:c2'], undefined);
+        assert.strictEqual(b.replayMissedOsNotifications(), 0);
         assert.ok(JSON.parse(env.store.appagentOsNotified)['finish:c2'] > 0, 'marker persisted in shared localStorage');
     }, { tags: ['unit'], timeout: 4000 });
 
@@ -150,7 +157,7 @@ describe('IDLE-REPLAY: missed OS notifications fire when the user goes idle', fu
         var p = await loadModules(['src/js/ui/220-notification-system.js'], { globals: {
             document: { hidden: false, hasFocus: function() { return true; }, addEventListener: noop },
             window: { addEventListener: noop, chrome: {} }, localStorage: env.localStorage,
-            t: function(s) { return s; }, Platform: { sendNotification: function(o) { env.notes.push(o); } } } });
+            t: function(s) { return s; }, Platform: { sendNotification: function(o) { env.notes.push(o); return Promise.resolve({status: 'created'}); } } } });
         assert.strictEqual(env.idle.listeners.length, 0);
         assert.strictEqual(p.replayMissedOsNotifications(), 0);
         assert.deepStrictEqual(env.notes, []);

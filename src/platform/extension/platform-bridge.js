@@ -7,12 +7,12 @@
 
     // Browser notification when agent finishes in the background
     Platform.sendNotification = function(opts) {
-        chrome.runtime.sendMessage({
+        return chrome.runtime.sendMessage({
             type: 'show-notification',
             title: opts.title || 'AppAgent',
             message: opts.message || '',
             chatId: opts.chatId || ''
-        });
+        }).catch(function() { return { status: 'failed' }; });
     };
 
     // Load session info from chrome.storage (set by content script)

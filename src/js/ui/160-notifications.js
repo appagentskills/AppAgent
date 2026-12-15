@@ -1122,6 +1122,37 @@ function toggleMenuModelSection(hdr) {
     hdr.setAttribute('aria-expanded', String(!collapsed));
 }
 
+function modelMenuContextOverrideHtml(provider) {
+    if (!provider) return '';
+    var key = contextProviderKey({provider: provider.name});
+    return '<label class="model-menu-tier-row"><span class="model-menu-tier-label">' + escapeHtml(t('Max context (tokens)')) + '</span>' +
+        '<input class="settings-number-input" type="number" min="1000" max="10000000" data-limit="' + encodeURIComponent(key) + '" placeholder="' + getAssumedContextTokens() + '" value="' + (Number.isInteger(modelContextLimits[key]) ? modelContextLimits[key] : '') + '" onchange="saveContextOverride(this)"></label>';
+}
+
+async function saveContextOverride(input) {
+    var key = decodeURIComponent(input.dataset.limit);
+    if (!input.checkValidity()) { input.value = modelContextLimits[key] || ''; return; }
+    var baseline = Number(input.defaultValue) || null;
+    var limit = Number(input.value) || null;
+    input.disabled = true;
+    try {
+        var patch = limit ? { [key]: limit } : {};
+        var committed = await setSetting('modelContextLimits', patch, {
+            oldKey: key, newKey: key, baseline: baseline, limit: limit
+        });
+        if (committed) modelContextLimits = committed;
+        else if (limit) modelContextLimits[key] = limit;
+        else delete modelContextLimits[key];
+        input.defaultValue = input.value = modelContextLimits[key] || '';
+        updateContextIndicator();
+    } catch (error) {
+        input.defaultValue = input.value = (error.latestLimit !== undefined ? error.latestLimit : baseline) || '';
+        showSnackbar(String(error.message || error), 'error');
+    } finally {
+        input.disabled = false;
+    }
+}
+
 // Pill click now opens a dropdown (reasoning effort + model picker + sub-agent
 // tier mapping + optional OAuth login/logout row). It NO LONGER logs in/out on
 // a single click.
@@ -1168,6 +1199,13 @@ function toggleModelMenu(event) {
     '</div>';
     html += '<div class="model-menu-section-title menu-section-title"><span class="section-icon">' + UI_ICONS.model + '</span><span>' + escapeHtml(t('Model')) + '</span>' +
         '<button class="menu-title-btn" title="' + escapeHtml(t('Add model')) + '" aria-label="' + escapeHtml(t('Add model')) + '" onclick="addModelFromMenu(event)">' + UI_ICONS.plus + '</button></div>';
+    // Max context lives in the Add/Edit Model dialog for every model that has
+    // one (editApiProvider covers all apiProviders rows). The inline field here
+    // only covers models with no editor — none today; kept so a per-model
+    // override stays reachable if that ever changes.
+    if (provider && !apiProviders.some(function(p) { return p.name === provider.name; })) {
+        html += modelMenuContextOverrideHtml(provider);
+    }
     // Folded per-source sections — same grouping as the Settings model list
     // (groupProvidersIntoSections, ui/040-tools-settings.js). Sections start
     // collapsed except the one holding the current model; manual toggles are

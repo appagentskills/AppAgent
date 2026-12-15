@@ -1116,24 +1116,54 @@ async function saveTierAliases(map) {
 }
 
 // ── Assumed context window ──────────────────────────────────────────────
-// EVERY model is measured against the SAME assumed context window —
-// deliberately model-independent (the agent never sees model names, so it
-// can't reason about real windows, and thresholds stay stable across tier
-// escalations). User-editable global setting (Settings → Context Window),
-// default 200k tokens. Consumers: the per-tool-result context warnings in
-// app/030-agent-loop.js (appendContextNotice), the context ring in
-// ui/240-layout.js (updateContextIndicator), the worker-card rings in
-// ui/175-sub-agent-ui.js (_subContextLimit), and the saturation gauges in
-// core/097-sub-agent-registry.js.
-// Loaded in BOTH bundles (page core tier + WORKER_SHARED_FILES); hydrated
-// from the IDB settings store by loadAssumedContextTokens() at page boot
-// (core/120-init.js), SW boot (worker/190-entry.js) and the SW run-agent
-// gate (worker/130-port-bridge.js). Until hydration, the default applies.
+// Global fallback for providers without an explicit context window.
 var ASSUMED_CONTEXT_TOKENS_DEFAULT = 200000;
 var ASSUMED_CONTEXT_SETTING_KEY = 'assumedContextTokens';
 var assumedContextTokens = ASSUMED_CONTEXT_TOKENS_DEFAULT;
 
 // THE accessor every consumer reads. Always returns a sane positive number.
+var modelContextLimits = Object.create(null);
+var autoContextEnabled = true;
+
+function contextProviderKey(chat, explicitProvider) {
+    var provider = explicitProvider;
+    if (!provider) {
+        var name = chat && (chat.provider || chat.model);
+        var registered = chat && chat.id && typeof chats !== 'undefined' && chats[chat.id];
+        if (registered || !name || chat.same_as) name = resolveChatProviderName(chat && chat.id);
+        provider = typeof getProviderById === 'function' && getProviderById(name);
+    }
+    return JSON.stringify([explicitProvider ? explicitProvider.name : name, provider && provider.model || '']);
+}
+
+function chatContextLimit(chat) {
+    var n = modelContextLimits[contextProviderKey(chat)];
+    return Number.isInteger(n) && n >= 1000 && n <= 10000000 ? n : getAssumedContextTokens();
+}
+
+// Only the latest request: its input already includes earlier retained turns.
+function committedContextUsage(chat) {
+    var rows = chat && chat.messages || [];
+    for (var i = rows.length - 1; i >= 0; i--) {
+        var row = rows[i], m = row && row.metrics;
+        if (!m || row.role !== 'assistant' || m.isAggregate) continue;
+        var input = Number(m.input_tokens || m.est_input_tokens);
+        if (!(input > 0)) continue;
+        var output = Number(m.output_tokens || m.est_output_tokens || 0);
+        var hidden = m.reasoning_tokens || 0;
+        if (row.thinking && !hidden) {
+            hidden = Math.ceil(String(row.thinking).length / 4);
+        }
+        return {tokens: input + Math.max(0, output - hidden),
+            estimated: !m.input_tokens || (!m.output_tokens && !!output) || !!(row.thinking && !m.reasoning_tokens)};
+    }
+    return {tokens: chat && typeof chat._ctxTokens === 'number' ? chat._ctxTokens : 0, estimated: false};
+}
+
+function contextDue(tokens, limit, enabled) {
+    return enabled !== false && limit > 0 && tokens * 10 >= limit * 9;
+}
+
 function getAssumedContextTokens() {
     var v = parseInt(assumedContextTokens, 10);
     return (isFinite(v) && v > 0) ? v : ASSUMED_CONTEXT_TOKENS_DEFAULT;
@@ -1153,6 +1183,8 @@ async function loadAssumedContextTokens() {
             if (stored !== null && stored !== undefined && stored !== '') {
                 assumedContextTokens = parseInt(stored, 10) || ASSUMED_CONTEXT_TOKENS_DEFAULT;
             }
+            modelContextLimits = Object.assign(Object.create(null), await getSetting('modelContextLimits', {}));
+            autoContextEnabled = (await getSetting('autoContextEnabled', true)) !== false;
             var storedMax = await getSetting(MAX_TOKENS_SETTING_KEY, null);
             if (storedMax !== null && storedMax !== undefined && storedMax !== '') {
                 globalMaxTokens = parseInt(storedMax, 10) || DEFAULT_MAX_TOKENS;

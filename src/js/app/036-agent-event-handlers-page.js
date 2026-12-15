@@ -756,21 +756,19 @@ AgentEvents.on('runCrashed', function(e) {
     }
     if (e && e.chatId) _stampChatActivity(e.chatId);
     if (e && e.chatId && typeof markChatRecentlyFinished === 'function') { try { markChatRecentlyFinished(e.chatId); } catch (err) {} }
-    // OS notification for a crash: same shared rule + title logic as
+    // OS notification for a crash: same immediate delivery as errors in
     // notifyFinish. Never for sub-agent chats or silent-hook runs (checked
     // BEFORE the silent-hook flag is cleared just below).
     if (e && e.chatId) {
         var _crChat = (typeof chats !== 'undefined' && chats) ? chats[e.chatId] : null;
         var _crSilent = typeof _silentHookChats !== 'undefined' && !!_silentHookChats[e.chatId];
-        if (!(_crChat && _crChat.isSubAgent) && !_crSilent && _agentEventsShouldOsNotify()) {
+        if (!(_crChat && _crChat.isSubAgent) && !_crSilent) {
             _agentEventsCrashNotified[e.chatId] = true;
-            Platform.sendNotification({
+            dispatchOsItem({ key: 'finish:' + e.chatId,
                 title: t('Agent stopped — error'),
                 message: _agentEventsChatTitle(_crChat),
                 chatId: e.chatId
             });
-            // IDLE-REPLAY marker (ui/220): this bell was already OS-notified.
-            if (typeof noteOsNotified === 'function') { try { noteOsNotified('finish:' + e.chatId); } catch (err) {} }
         }
     }
     // A crashed hook run never emits silentHookState{active:false} — clear the
@@ -780,7 +778,7 @@ AgentEvents.on('runCrashed', function(e) {
     // finished-chat bell on natural finishes) is skipped when the loop throws,
     // so stamp the bell here. noteChatFinishedUnseen itself skips the focused
     // chat and sub-agent/background chats.
-    if (e && e.chatId && typeof noteChatFinishedUnseen === 'function') { try { noteChatFinishedUnseen(e.chatId, true); } catch (err) {} }
+    if (e && e.chatId && !_crSilent && typeof noteChatFinishedUnseen === 'function') { try { noteChatFinishedUnseen(e.chatId, true); } catch (err) {} }
     if (typeof renderChatList === 'function') renderChatList();
     if (typeof renderJobsBadge === 'function') renderJobsBadge();
     if (typeof _getOpenJobsDropdown === 'function' && typeof renderJobsDropdown === 'function') { var _jdCr = _getOpenJobsDropdown(); if (_jdCr) renderJobsDropdown(_jdCr); }
@@ -797,13 +795,12 @@ AgentEvents.on('notifyFinish', function(e) {
     // the right surface for the actual PM-visible work.
     var nc = chats[chatId];
     if (nc && nc.isSubAgent) return;
-    if (!e.isPaused && !e.wasSilentHook && !crashNotified && _agentEventsShouldOsNotify()) {
-        Platform.sendNotification({
+    if ((!e.isPaused || e.hasError) && !e.wasSilentHook && !crashNotified && (e.hasError || _agentEventsShouldOsNotify())) {
+        dispatchOsItem({ key: 'finish:' + chatId,
             title: e.hasError ? t('Agent stopped — error') : t('Agent finished'),
             message: _agentEventsChatTitle(nc),
             chatId: chatId
         });
-        if (typeof noteOsNotified === 'function') { try { noteOsNotified('finish:' + chatId); } catch (err) {} }
     }
     // In-app counterpart: when the user is ON the extension page but viewing
     // a DIFFERENT chat, no browser notification fires — light up the small
@@ -811,7 +808,7 @@ AgentEvents.on('notifyFinish', function(e) {
     // when away (harmless): the badge greets the user when they come back.
     // noteChatFinishedUnseen() itself skips currentChatId / sub-agent /
     // background chats. (ui/165-finished-chat-badge.js)
-    if (!e.isPaused && !e.wasSilentHook && typeof noteChatFinishedUnseen === 'function') {
+    if ((!e.isPaused || e.hasError) && !e.wasSilentHook && typeof noteChatFinishedUnseen === 'function') {
         try { noteChatFinishedUnseen(chatId, !!e.hasError); } catch (err) {}
     }
 });

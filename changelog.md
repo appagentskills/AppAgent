@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.1.50
+
+### Changes
+- Set context limits per model. Foreground chats now continue automatically at 90% by default.
+- Get notified when a chat needs input or stops with an error, even while focused.
+
+### Fixes
+- Browser permission checks now use the actual tab and navigation hosts.
+
+---
+
 ## v1.1.49
 
 ### Changes

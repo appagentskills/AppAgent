@@ -318,7 +318,7 @@ var _PERM_SN_INSTANCE_TOOLS = ['servicenow_api', 'servicenow_run_script', 'servi
 // servicenow_api / run_script / diff_edit route by args.instance, so that
 // host alone decides. iframe_tool (every action) unions everything it might
 // touch, resolved the way tools/010-iframe-tool.js + background.js route:
-//  - the active instance host;
+//  - the active instance only as a fallback or possible relative base;
 //  - the tab it drives: ONLY the explicit numeric args.tab_id (both modes —
 //    browser actions require it and there is no chat-pinned / active-tab
 //    fallback, 010-iframe-tool.js resolveBrowserTabTarget); both tab.url and
@@ -335,7 +335,7 @@ async function resolvePermissionTargetHosts(toolName, args, chatId) {
     var explicit = resolvePermissionTargetHost(args); // undefined | host | null
     if (_PERM_SN_INSTANCE_TOOLS.indexOf(toolName) !== -1) return [explicit === undefined ? connected : explicit];
     if (toolName !== 'iframe_tool' || !args) return explicit === undefined ? [connected] : [connected, explicit];
-    var hosts = [connected ? normalizeInstanceHost(connected) : null];
+    var hosts = [];
     if (explicit !== undefined) hosts.push(explicit);
     var mode = _permIframeMode();
     var isNav = args.action === 'navigate';
@@ -349,6 +349,10 @@ async function resolvePermissionTargetHosts(toolName, args, chatId) {
         if (typeof _ptid === 'string' && /^\d+$/.test(_ptid.trim())) _ptid = Number(_ptid.trim());
         if (typeof _ptid === 'number' && isFinite(_ptid)) tabIds.push(_ptid);
         else hosts.push(null); // invalid id → unknown host (the tool rejects it anyway)
+    }
+    var browserTarget = tabIds.length || (!args.widget_id && isNav && args.tab_id === 'new');
+    if (!browserTarget || (relNav && mode !== 'sidepanel' && explicit === undefined)) {
+        hosts.unshift(connected ? normalizeInstanceHost(connected) : null);
     }
     var needStored = relNav && mode !== 'tab';
     if (!tabIds.length && needStored) tabIds.push(undefined); // storage only

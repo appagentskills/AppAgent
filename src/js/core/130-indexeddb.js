@@ -2543,7 +2543,45 @@ async function getSetting(key, defaultValue, opts) {
     }
 }
 
-async function setSetting(key, value) {
+function stageContextDelta(transaction, delta, state) {
+    var settings = transaction.objectStore(settingsStoreName);
+    var read = settings.get('modelContextLimits');
+    read.onsuccess = function() {
+        try {
+            var limits = Object.assign(Object.create(null), read.result && read.result.value);
+            var source = delta.oldKey || delta.newKey;
+            var latest = limits[source] || null;
+            var desired = delta.limit;
+            if (delta.resetTuple) { /* verified Add or Delete owns this tuple */ }
+            else if (delta.oldKey && desired === delta.baseline) desired = latest;
+            else if (latest !== delta.baseline && latest !== desired) {
+                var conflict = new Error('Max context changed elsewhere. Review the refreshed value and retry.');
+                conflict.latestLimit = latest;
+                throw conflict;
+            }
+            if (source !== delta.newKey) delete limits[source];
+            if (desired == null) delete limits[delta.newKey];
+            else limits[delta.newKey] = desired;
+            settings.put({key: 'modelContextLimits', value: limits});
+            state.limits = limits;
+        } catch (error) {
+            state.error = error;
+            transaction.abort();
+        }
+    };
+}
+
+async function setSetting(key, value, delta) {
+    if (key === 'modelContextLimits' && delta) {
+        var database = await openDatabase();
+        return new Promise(function(resolve, reject) {
+            var tx = database.transaction([settingsStoreName], 'readwrite');
+            var state = {};
+            tx.onabort = function() { reject(state.error || tx.error || new Error('Context save aborted')); };
+            tx.oncomplete = function() { resolve(state.limits); };
+            stageContextDelta(tx, delta, state);
+        });
+    }
     try {
         await withStore([settingsStoreName], 'readwrite', function(transaction) {
             var store = transaction.objectStore(settingsStoreName);
@@ -3269,14 +3307,59 @@ async function saveAllApiProviders() {
     });
 }
 
-async function saveApiProvider(provider, originalName) {
+async function saveApiProvider(provider, originalName, contextDelta) {
     var database = await openDatabase();
-    var transaction = database.transaction([apiProvidersStoreName], 'readwrite');
+    var stores = [apiProvidersStoreName];
+    if (contextDelta) stores.push(settingsStoreName);
+    var transaction = database.transaction(stores, 'readwrite');
     var store = transaction.objectStore(apiProvidersStoreName);
-    var request;
+    var request, contextState = {};
     try {
-        request = store.put(provider);
-        if (originalName && originalName !== provider.name) store.delete(originalName);
+        if (!contextDelta) {
+            // Inline effort changes are edits, never upserts.
+            request = store.get(provider.name);
+            request.onsuccess = function() {
+                try {
+                    if (!request.result || request.result.creationId !== provider.creationId ||
+                        contextProviderKey(null, request.result) !== contextProviderKey(null, provider)) {
+                        throw new Error('Original model changed or was removed. Refresh settings.');
+                    }
+                    provider = Object.assign({}, request.result, {effort: provider.effort});
+                    store.put(provider);
+                } catch (error) {
+                    contextState.error = error;
+                    transaction.abort();
+                }
+            };
+        } else {
+            // Requests execute in order under the same readwrite lock.
+            var source = originalName && store.get(originalName);
+            request = store.get(provider.name);
+            request.onsuccess = function() {
+                try {
+                    if (originalName && (!source.result ||
+                        (source.result.creationId || null) !== (contextDelta.originalId || null) ||
+                        contextProviderKey(null, source.result) !== contextDelta.oldKey)) {
+                        throw new Error('Original model changed or was removed. Reopen the editor.');
+                    }
+                    if (originalName !== provider.name && request.result) {
+                        throw new Error('Provider name already in use. Choose another name.');
+                    }
+                    // Legacy rows acquire an identity on first modal edit. A missing
+                    // identity never matches a newly created replacement.
+                    contextState.id = (source && source.result.creationId) || crypto.randomUUID();
+                    store.put(Object.assign({}, provider, {creationId: contextState.id}));
+                    if (originalName && originalName !== provider.name) store.delete(originalName);
+                    stageContextDelta(transaction, Object.assign({}, contextDelta, {
+                        resetTuple: !originalName, oldKey: originalName ? contextDelta.oldKey : null,
+                        newKey: contextProviderKey(null, provider)
+                    }), contextState);
+                } catch (error) {
+                    contextState.error = error;
+                    transaction.abort();
+                }
+            };
+        }
     } catch (e) {
         try { transaction.abort(); } catch (abortError) {}
         console.error('Failed to save API provider:', e);
@@ -3297,10 +3380,14 @@ async function saveApiProvider(provider, originalName) {
             resolve();
         };
         transaction.onerror = function() { fail(transaction.error); };
-        transaction.onabort = function() { fail(transaction.error || new Error('API provider transaction aborted')); };
+        transaction.onabort = function() { fail(contextState.error || transaction.error || new Error('API provider transaction aborted')); };
         request.onerror = function() { fail(request.error); };
     });
-    // Publish to memory only after IndexedDB confirms the atomic put/delete.
+    // Publish both caches only after IndexedDB confirms the transaction.
+    if (contextDelta) {
+        provider.creationId = contextState.id;
+        modelContextLimits = contextState.limits;
+    }
     var lookupName = originalName || provider.name;
     var existingIndex = apiProviders.findIndex(function(p) { return p.name === lookupName; });
     if (existingIndex >= 0) apiProviders[existingIndex] = provider;
@@ -3308,37 +3395,35 @@ async function saveApiProvider(provider, originalName) {
     return provider;
 }
 
-async function deleteApiProvider(providerName) {
+async function deleteApiProvider(providerName, expected) {
     var database = await openDatabase();
-    var transaction = database.transaction([apiProvidersStoreName], 'readwrite');
+    var transaction = database.transaction([apiProvidersStoreName, settingsStoreName], 'readwrite');
     var store = transaction.objectStore(apiProvidersStoreName);
-    var request;
-    try {
-        request = store.delete(providerName);
-    } catch (e) {
-        try { transaction.abort(); } catch (abortError) {}
-        console.error('Failed to delete API provider:', e);
-        throw e;
-    }
+    var state = {};
     await new Promise(function(resolve, reject) {
-        var settled = false;
-        function fail(error) {
-            if (settled) return;
-            settled = true;
-            var reason = error || transaction.error || request.error || new Error('API provider delete transaction failed');
-            console.error('Failed to delete API provider:', reason);
-            reject(reason);
-        }
-        transaction.oncomplete = function() {
-            if (settled) return;
-            settled = true;
-            resolve();
+        transaction.oncomplete = function() { resolve(); };
+        transaction.onabort = function() {
+            reject(state.error || transaction.error || new Error('API provider delete transaction aborted'));
         };
-        transaction.onerror = function() { fail(transaction.error); };
-        transaction.onabort = function() { fail(transaction.error || new Error('API provider delete transaction aborted')); };
-        request.onerror = function() { fail(request.error); };
+        var read = store.get(providerName);
+        read.onsuccess = function() {
+            try {
+                if (!read.result) throw new Error('Provider already removed. Refresh settings.');
+                if (!expected || (expected.creationId || null) !== (read.result.creationId || null) ||
+                    contextProviderKey(null, expected) !== contextProviderKey(null, read.result)) {
+                    throw new Error('Original model changed. Refresh settings before deleting.');
+                }
+                store.delete(providerName);
+                stageContextDelta(transaction, {
+                    newKey: contextProviderKey(null, read.result), resetTuple: true, limit: null
+                }, state);
+            } catch (error) {
+                state.error = error;
+                transaction.abort();
+            }
+        };
     });
-    // Publish to memory only after IndexedDB confirms the delete commit.
+    modelContextLimits = state.limits;
     apiProviders = apiProviders.filter(function(p) { return p.name !== providerName; });
 }
 

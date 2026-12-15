@@ -635,13 +635,13 @@ describe('ui notifications › tool approval card', function() {
         assert.strictEqual(t.g.Platform.sendNotification.calls.length, 1, 'fan-out copy does not re-notify');
         t.clock.tick(1000); assert.strictEqual(document.title, 'AppAgent', 'title flash is for hidden tabs only');
     }, { tags: ['unit'] });
-    test('visible + focused: no OS notification while the machine is active (Keep awake irrelevant); fires once idle', async function() {
+    test('visible + focused: primary approval notifies while active or idle regardless of Keep awake', async function() {
         var listeners = [];
         var chromeStub = { idle: { setDetectionInterval: function() {}, queryState: function(s, cb) { cb('active'); }, onStateChanged: { addListener: function(f) { listeners.push(f); } } } };
         function idleWin() { var w = fakeWindow({ document: document, _rawCopyStore: {}, currentSearchHighlight: null, isRunning: false }); w.chrome = chromeStub; w.isKeepAwakeEnabled = function() { return true; }; return w; }
         var t = await setup({ window: idleWin() });
         promptIn(t, 'c1', 'tool_a', null, 't1');
-        assert.strictEqual(t.g.Platform.sendNotification.calls.length, 0, 'focused + active (keep-awake on) => quiet');
+        assert.strictEqual(t.g.Platform.sendNotification.calls.length, 1, 'focused + active (keep-awake on) => notifies');
         teardown();
         listeners = [];
         t = await setup({ window: idleWin() });

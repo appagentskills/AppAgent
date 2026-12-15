@@ -229,6 +229,14 @@ async function executePromptUser(args, options) {
     // Block until PM submits or cancels
     var result = await new Promise(function(resolve) {
         pendingPromptResolvers[promptId] = resolve;
+        // Tie replay eligibility to this live wait, not stale transcript rows.
+        if (!chat.isSubAgent && options.osNotify !== false &&
+            !(typeof _silentHookChats !== 'undefined' && _silentHookChats[chatId] && latestUserIsHook(chat))) {
+            resolve.osChatId = chatId;
+            try {
+                if (typeof notifyPendingPrompt === 'function') notifyPendingPrompt(promptId, chatId);
+            } catch (err) { /* notification failures must not reject the wait */ }
+        }
     });
     delete promptSubmitHooks[promptId];
     // Restore the fullscreen overlay hidden above (only if it is still mounted:

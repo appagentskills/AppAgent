@@ -1614,7 +1614,7 @@ function renderSubAgentBreadcrumb(chat) {
 // (chatId kept for signature compatibility with callers.)
 function _subContextLimit(chatId) {
     try {
-        return (typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000;
+        return typeof chatContextLimit === 'function' ? chatContextLimit(chats[chatId]) : ((typeof getAssumedContextTokens === 'function') ? getAssumedContextTokens() : 200000);
     } catch (_) { return 200000; }
 }
 
