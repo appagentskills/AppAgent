@@ -755,7 +755,7 @@
   "Caveat Warning": "Advarsel om forbehold",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Bed agenten om at afslutte chattens statuskort efter hvert svar med en endelig tilstand (færdig, PR oprettet, færdig med forbehold eller mislykket), vist som et badge på chatkort og i headerens pille. Springes over ved rent samtalebaserede svar.",
   "Auto chat progress": "Automatisk chatstatus",
-  "Display hook messages and responses in chat": "Vis hook-beskeder og -svar i chatten",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Vis hook-beskeder gemt i ældre chats. Nye hooks kører privat og tilføjer ingen beskeder.",
   "Show Hook Messages": "Vis hook-beskeder",
   "Large Content Caching": "Caching af stort indhold",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Store resultater caches automatisk, så agenten kan gennemse dem uden at overbelaste samtalen. Standard: 4K tokens.",

@@ -40,7 +40,7 @@ function _copy(o) { return Object.assign({}, o); }
 describe('GPT-6 Sol/Luna presets', function() {
     test('only seed Astra 6.3, keep Opus global and migrate stock Astra 6.2', async function() {
         var s = await _sources(), cfg = _config(s);
-        assert.strictEqual(cfg.current, 'Opus 5.5');
+        assert.strictEqual(cfg.current, 'Opus 5.6');
         var astra = cfg.defaults.filter(function(d) { return d.isChatGPTOAuth && /-astra$/.test(d.model); });
         assert.strictEqual(astra.length, 1);
         var old = { name: 'GPT-6.2 Astra (ChatGPT)', model: 'gpt-6.2-astra', endpoint: 'https://chatgpt.com/backend-api/codex/responses', apiKey: 'oauth', effort: 'high', isChatGPTOAuth: true };
@@ -68,7 +68,7 @@ describe('GPT-6 Sol/Luna presets', function() {
         assert.strictEqual(byName['gpt-6.1-sol'], undefined);
         assert.strictEqual(byName['gpt-6-sol'], undefined);
         assert.strictEqual(byName['GPT-6 Sol (ChatGPT)'], undefined);
-        assert.deepStrictEqual(cfg.defaults.filter(function(d) { return /5\.6|terra/i.test(d.name + ' ' + d.model); }), []);
+        assert.deepStrictEqual(cfg.defaults.filter(function(d) { return /gpt/i.test(d.model) && /5\.6|terra/i.test(d.name + ' ' + d.model); }), []);
     }, { tags: ['unit'] });
     test('every PROVIDER_RENAMES target exists; 5.6 names map to GPT-6', async function() {
         var cfg = _config(await _sources());

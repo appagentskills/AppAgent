@@ -63,9 +63,9 @@ describe('Haiku 5.5: seeds, defaults, migrations untouched', function() {
         var by = {}; c.defaults.forEach(function(d) { by[d.name] = d; });
         assert.deepStrictEqual(by['Haiku 5.5'], { name: 'Haiku 5.5', model: 'claude-haiku-5-5', endpoint: EP, apiKey: 'oauth', effort: 'medium', isClaudeOAuth: true });
         assert.deepStrictEqual(by['haiku-5.5'], { name: 'haiku-5.5', model: 'anthropic/claude-haiku-5.5', endpoint: OR, apiKey: '', effort: 'medium' });
-        assert.strictEqual(c.current, 'Opus 5.5');
+        assert.strictEqual(c.current, 'Opus 5.6');
         assert.strictEqual(c.tiers.small, '__same__');
-        assert.strictEqual(c.renames['haiku-4.5'], 'Opus 5.5', 'old haiku rename unchanged');
+        assert.strictEqual(c.renames['haiku-4.5'], 'Opus 5.6', 'old haiku rename unchanged');
         Object.keys(c.renames).forEach(function(k) { assert.ok(!/haiku/i.test(c.renames[k]), 'nothing renames to Haiku: ' + k); });
     }, { tags: ['unit'] });
 

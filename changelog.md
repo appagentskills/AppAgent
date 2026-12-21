@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.1.51
+
+### Changes
+- Added Claude Opus 5.6 and Sonnet 5.6. Opus 5.6 is now the default model.
+- Long runs now summarize at 90% context between tool calls and continue automatically.
+- The chat list appears sooner at startup, while widgets load.
+- Skill docs in Agent Files are discovered automatically.
+
+### Fixes
+- Fixed prompt caching for GPT-6.2 Sol and GPT-6.3 Astra.
+- Answer cards such as the TL;DR go missing less often, and their instructions stay out of the chat.
+
+---
+
 ## v1.1.50
 
 ### Changes

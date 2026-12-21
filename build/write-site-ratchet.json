@@ -92,6 +92,7 @@
     },
     "chatFieldPoke": {
       "src/js/app/030-agent-loop.js": 9,
+      "src/js/core/030-config.js": 1,
       "src/js/app/036-agent-event-handlers-page.js": 1,
       "src/js/app/050-image-attachments.js": 2,
       "src/js/core/070-permissions.js": 3,

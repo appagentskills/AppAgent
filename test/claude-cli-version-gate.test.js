@@ -77,15 +77,15 @@ describe('claude-cli version gate helpers', function() {
 
     test('applyClaudeCliUaRule installs DNR rule 3000 with the claude-cli UA and rejects bad versions', async function() {
         var g = await loadGateModule();
-        await g.api.apply('2.1.300');
+        await g.api.apply('2.1.400');
         assert.strictEqual(g.rules.length, 1);
         assert.deepStrictEqual(g.rules[0].removeRuleIds, [3000]);
         var rule = g.rules[0].addRules[0];
         assert.strictEqual(rule.id, 3000);
         assert.strictEqual(rule.action.requestHeaders[0].header, 'User-Agent');
-        assert.strictEqual(rule.action.requestHeaders[0].value, 'claude-cli/2.1.300 (external, cli)');
+        assert.strictEqual(rule.action.requestHeaders[0].value, 'claude-cli/2.1.400 (external, cli)');
         assert.strictEqual(rule.condition.urlFilter, 'api.anthropic.com/*');
-        assert.strictEqual(g.api.applied(), '2.1.300');
+        assert.strictEqual(g.api.applied(), '2.1.400');
         await assert.rejects(g.api.apply('2.1'), /invalid version/);
         await assert.rejects(g.api.apply('<script>'), /invalid version/);
         assert.strictEqual(g.rules.length, 1);
@@ -93,60 +93,60 @@ describe('claude-cli version gate helpers', function() {
 
     test('installClaudeCliUaRule applies max(shipped floor, stored override)', async function() {
         var g = await loadGateModule();
-        assert.strictEqual(g.api.shipped, '2.1.290', 'floor must satisfy Fable 5.2 (2.1.290)');
+        assert.strictEqual(g.api.shipped, '2.1.354', 'floor must satisfy Opus/Sonnet 5.6 (2.1.354)');
         // no override → shipped floor
-        assert.strictEqual(await g.api.install(), '2.1.290');
-        assert.strictEqual(g.rules[0].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.290 (external, cli)');
+        assert.strictEqual(await g.api.install(), '2.1.354');
+        assert.strictEqual(g.rules[0].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.354 (external, cli)');
         // override BELOW the floor → floor still wins
         g.store.claudeCliVersionOverride = '2.1.100';
-        assert.strictEqual(await g.api.install(), '2.1.290');
+        assert.strictEqual(await g.api.install(), '2.1.354');
         // override ABOVE the floor → override wins
-        g.store.claudeCliVersionOverride = '2.1.310';
-        assert.strictEqual(await g.api.install(), '2.1.310');
-        assert.strictEqual(g.rules[2].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.310 (external, cli)');
+        g.store.claudeCliVersionOverride = '2.1.410';
+        assert.strictEqual(await g.api.install(), '2.1.410');
+        assert.strictEqual(g.rules[2].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.410 (external, cli)');
         // garbage override → ignored
         g.store.claudeCliVersionOverride = 'latest';
-        assert.strictEqual(await g.api.install(), '2.1.290');
+        assert.strictEqual(await g.api.install(), '2.1.354');
     }, { tags: ['unit'], timeout: 5000 });
 
     test('bumpClaudeCliVersion persists + installs only when the demanded version is above the applied one', async function() {
         var g = await loadGateModule();
         await g.api.install();
-        assert.strictEqual(await g.api.bump('2.1.290'), false, 'equal → no bump');
+        assert.strictEqual(await g.api.bump('2.1.354'), false, 'equal → no bump');
         assert.strictEqual(await g.api.bump('2.1.100'), false, 'lower → no bump');
         assert.strictEqual(await g.api.bump('x.y.z'), false, 'garbage → no bump');
         assert.strictEqual(g.rules.length, 1);
         assert.strictEqual(g.store.claudeCliVersionOverride, undefined);
-        assert.strictEqual(await g.api.bump('2.1.295'), true);
-        assert.strictEqual(g.store.claudeCliVersionOverride, '2.1.295');
-        assert.strictEqual(g.api.applied(), '2.1.295');
-        assert.strictEqual(g.rules[1].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.295 (external, cli)');
+        assert.strictEqual(await g.api.bump('2.1.395'), true);
+        assert.strictEqual(g.store.claudeCliVersionOverride, '2.1.395');
+        assert.strictEqual(g.api.applied(), '2.1.395');
+        assert.strictEqual(g.rules[1].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.395 (external, cli)');
         // second identical demand is a no-op (the retry-once guard's backstop)
-        assert.strictEqual(await g.api.bump('2.1.295'), false);
+        assert.strictEqual(await g.api.bump('2.1.395'), false);
         assert.strictEqual(g.rules.length, 2);
     }, { tags: ['unit'], timeout: 5000 });
 
     test('a startup install that resolves AFTER a bump never downgrades the rule', async function() {
         var g = await loadGateModule();
         // bump lands first (storage still empty when install reads it below)
-        assert.strictEqual(await g.api.bump('2.1.300'), true);
+        assert.strictEqual(await g.api.bump('2.1.400'), true);
         delete g.store.claudeCliVersionOverride; // simulate install having read storage pre-bump
-        assert.strictEqual(await g.api.install(), '2.1.300');
-        assert.strictEqual(g.api.applied(), '2.1.300');
-        assert.strictEqual(g.rules[g.rules.length - 1].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.300 (external, cli)');
+        assert.strictEqual(await g.api.install(), '2.1.400');
+        assert.strictEqual(g.api.applied(), '2.1.400');
+        assert.strictEqual(g.rules[g.rules.length - 1].addRules[0].action.requestHeaders[0].value, 'claude-cli/2.1.400 (external, cli)');
     }, { tags: ['unit'], timeout: 5000 });
 
     test('reapplyClaudeCliVersion force-reinstalls max(demanded, applied) and persists above the floor', async function() {
         var g = await loadGateModule();
         await g.api.install();
-        assert.strictEqual(await g.api.reapply('2.1.290'), true, 'equal demand still re-installs');
+        assert.strictEqual(await g.api.reapply('2.1.354'), true, 'equal demand still re-installs');
         assert.strictEqual(g.rules.length, 2);
         assert.strictEqual(g.store.claudeCliVersionOverride, undefined, 'floor is not persisted');
         assert.strictEqual(await g.api.reapply('2.1.100'), true);
-        assert.strictEqual(g.api.applied(), '2.1.290', 'never downgrades');
-        assert.strictEqual(await g.api.reapply('2.1.305'), true);
-        assert.strictEqual(g.api.applied(), '2.1.305');
-        assert.strictEqual(g.store.claudeCliVersionOverride, '2.1.305');
+        assert.strictEqual(g.api.applied(), '2.1.354', 'never downgrades');
+        assert.strictEqual(await g.api.reapply('2.1.405'), true);
+        assert.strictEqual(g.api.applied(), '2.1.405');
+        assert.strictEqual(g.store.claudeCliVersionOverride, '2.1.405');
         assert.strictEqual(await g.api.reapply('bad'), false);
     }, { tags: ['unit'], timeout: 5000 });
 });

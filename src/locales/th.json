@@ -755,7 +755,7 @@
   "Caveat Warning": "คำเตือนข้อควรระวัง",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "ขอให้เอเจนต์ปิดการ์ดความคืบหน้าของแชทหลังแต่ละคำตอบด้วยสถานะสุดท้าย (เสร็จสิ้น, เปิด PR แล้ว, เสร็จสิ้นพร้อมข้อควรระวัง หรือล้มเหลว) แสดงเป็นป้ายบนการ์ดแชทและแถบหัวเรื่อง ข้ามสำหรับคำตอบที่เป็นการสนทนาล้วนๆ",
   "Auto chat progress": "ความคืบหน้าแชทอัตโนมัติ",
-  "Display hook messages and responses in chat": "แสดงข้อความและการตอบกลับของ hook ในแชท",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "แสดงข้อความ hook ที่บันทึกไว้ในแชทเก่า hook ใหม่ทำงานแบบส่วนตัวและไม่เพิ่มข้อความ",
   "Show Hook Messages": "แสดงข้อความ Hook",
   "Large Content Caching": "แคชเนื้อหาขนาดใหญ่",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "ผลลัพธ์ขนาดใหญ่จะถูกแคชโดยอัตโนมัติ เพื่อให้เอเจนต์เรียกดูได้โดยไม่ทำให้บทสนทนาล้น ค่าเริ่มต้น: 4K โทเค็น",

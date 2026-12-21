@@ -978,6 +978,24 @@ AgentEvents.on('actionStateChanged', function(e) {
         try { if (typeof renderChatList === 'function') renderChatList(); } catch (err) {}
         try { if (typeof _refreshWaitingBadges === 'function') _refreshWaitingBadges(e.chatId); } catch (err) {}
     }
+    // Private after-answer hook: the SW stored the update on the answer row.
+    // Mirror it there, drop the derived caches and repaint the card surfaces.
+    if (e && e.chatId && e.progressUpdate && typeof chats !== 'undefined' && chats[e.chatId]) {
+        var _puRepaint = function() {
+            if (typeof invalidateChatProgressCaches === 'function') invalidateChatProgressCaches(e.chatId);
+            try { if (e.chatId === currentChatId && typeof updateChatTitleHeader === 'function') updateChatTitleHeader(); } catch (err) {}
+            try { if (typeof _refreshOpenChatProgressPopover === 'function') _refreshOpenChatProgressPopover(); } catch (err) {}
+            try { if (typeof renderChatList === 'function') renderChatList(); } catch (err) {}
+            try { if (typeof _refreshWaitingBadges === 'function') _refreshWaitingBadges(e.chatId); } catch (err) {}
+            try { if (typeof renderVersionSidebar === 'function') renderVersionSidebar(); } catch (err) {}
+        };
+        var _puChat = chats[e.chatId];
+        delete _puChat.progressStateOverride; // field only, the chat entry stays
+        var _puPending = _mirrorAnswerCard(e.chatId, 'progressUpdate', e.progressUpdate, e);
+        _puRepaint();
+        if (_puPending) _puPending.then(_puRepaint);
+        return;
+    }
     if (typeof renderVersionSidebar === 'function') {
         try { renderVersionSidebar(); } catch (err) {}
     }
@@ -1020,15 +1038,22 @@ AgentEvents.on('chatTitleChanged', function(e) {
 function _isPageMsgSkeleton(c) {
     return !!c && !Array.isArray(c.messages) && !!c._messagesEvicted;
 }
-function _mirrorAnswerCard(chatId, kind, value) {
+function _mirrorAnswerCard(chatId, kind, value, event) {
+    function applyCard(chat) {
+        if (!event || !Number.isInteger(event.answerIndex)) return attachAnswerCard(chat, kind, value);
+        var answer = chat.messages[event.answerIndex];
+        if (answer && findHookAnswerTarget(chat, event.anchor) === answer) {
+            attachAnswerCard(chat, kind, value, event.anchor);
+        }
+    }
     var c = chats[chatId];
     if (!c) return;
-    if (Array.isArray(c.messages)) { attachAnswerCard(c, kind, value); return; }
+    if (Array.isArray(c.messages)) { applyCard(c); return; }
     if (!_isPageMsgSkeleton(c) || typeof ensureChatPayloads !== 'function') return;
-    Promise.resolve(ensureChatPayloads(chatId)).catch(function() {}).then(function() {
+    return Promise.resolve(ensureChatPayloads(chatId)).catch(function() {}).then(function() {
         var h = chats[chatId];
         if (!h || h._deleted || !Array.isArray(h.messages)) return;
-        attachAnswerCard(h, kind, value);
+        applyCard(h);
         if (chatId === currentChatId && typeof renderMessages === 'function') {
             try { renderMessages(); } catch (err) {}
         }
@@ -1037,7 +1062,7 @@ function _mirrorAnswerCard(chatId, kind, value) {
 
 AgentEvents.on('tldrChanged', function(e) {
     if (!e || !e.chatId || !e.tldr) return;
-    _mirrorAnswerCard(e.chatId, 'tldr', e.tldr);
+    _mirrorAnswerCard(e.chatId, 'tldr', e.tldr, e);
     if (e.chatId === currentChatId && typeof renderMessages === 'function') {
         try { renderMessages(); } catch (err) {}
     }
@@ -1045,7 +1070,7 @@ AgentEvents.on('tldrChanged', function(e) {
 
 AgentEvents.on('linksChanged', function(e) {
     if (!e || !e.chatId || !Array.isArray(e.links)) return;
-    _mirrorAnswerCard(e.chatId, 'links', e.links);
+    _mirrorAnswerCard(e.chatId, 'links', e.links, e);
     if (e.chatId === currentChatId && typeof renderMessages === 'function') {
         try { renderMessages(); } catch (err) {}
     }
@@ -1057,7 +1082,7 @@ AgentEvents.on('linksChanged', function(e) {
 // amber caveat card appears immediately in the currently viewed chat.
 AgentEvents.on('caveatChanged', function(e) {
     if (!e || !e.chatId || !e.caveat) return;
-    _mirrorAnswerCard(e.chatId, 'caveat', e.caveat);
+    _mirrorAnswerCard(e.chatId, 'caveat', e.caveat, e);
     if (e.chatId === currentChatId && typeof renderMessages === 'function') {
         try { renderMessages(); } catch (err) {}
     }

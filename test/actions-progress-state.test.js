@@ -144,19 +144,21 @@ describe('H19a SW autoProgress hook ignores a rejected terminal update', functio
             { role: 'tool', tool_call_id: 'u2', content: '{"success":false,"error":"subs running"}' },
             target
         ] };
-        var m = await loadModules(['src/js/worker/020-page-stubs.js'], { lenient: true, globals: {
+        var m = await loadModules(['src/js/tools/020-tool-execution.js', 'src/js/worker/020-page-stubs.js'], { lenient: true, globals: {
+            window: fakeWindow(), chrome: fakeChrome(),
             chats: { h1: chat },
             hooksEnabled: { autoProgress: true, showHookMessages: true },
-            findHookAnswerTarget: function() { return target; },
             mergeChatAutoLinks: function() { return false; },
             relocateAnswerCard: function() { return false; },
             saveChatsToStorage: function() {},
-            runAgent: function(id) { ran.push(id); },
+            checkpointMessages: function(rows) { return rows; }, getEnabledTools: function() { return []; },
+            callLLMStreaming: function(rows) { ran.push(rows[rows.length - 1]); },
             AgentEvents: { emit: function() {} }
         } });
-        m.executeAfterResponseHooks('h1');
-        assert.deepStrictEqual(ran, ['h1'], 'hook run started');
-        var last = chat.messages[chat.messages.length - 1];
+        await m.executeAfterResponseHooks('h1');
+        assert.strictEqual(ran.length, 1);
+        assert.strictEqual(chat.messages[chat.messages.length - 1], target);
+        var last = ran[0];
         assert.strictEqual(last.isHookMessage, true);
         assert.match(last.content, /finalize the chat progress card/);
     });
@@ -169,10 +171,10 @@ describe('H19a SW autoProgress hook ignores a rejected terminal update', functio
             { role: 'tool', tool_call_id: 'v1', content: '{"success":true}' },
             target
         ] };
-        var m = await loadModules(['src/js/worker/020-page-stubs.js'], { lenient: true, globals: {
+        var m = await loadModules(['src/js/tools/020-tool-execution.js', 'src/js/worker/020-page-stubs.js'], { lenient: true, globals: {
+            window: fakeWindow(), chrome: fakeChrome(),
             chats: { h2: chat },
             hooksEnabled: { autoProgress: true, showHookMessages: true },
-            findHookAnswerTarget: function() { return target; },
             mergeChatAutoLinks: function() { return false; },
             relocateAnswerCard: function() { return false; },
             saveChatsToStorage: function() {},

@@ -6053,7 +6053,14 @@ async function runClaudeOAuthStream(requestBody, sink, abortSignal) {
                 else if (eventType === 'message_delta') {
                     Object.assign(anthropicUsage, eventData.usage || {});
                     var stopReason = (eventData.delta || {}).stop_reason;
-                    if (stopReason) {
+                    if (stopReason === 'schema_enforcement_failed') {
+                        // Models after 5.5, strict tools / structured outputs only (we
+                        // send neither): the output is invalid, so fail the request
+                        // instead of ending normally and running its tool calls.
+                        sink({ type: 'sse', data: 'data: ' + JSON.stringify({
+                            error: { message: 'The model output did not match the required schema (schema_enforcement_failed)', type: 'api_error' }
+                        }) + '\n\n' });
+                    } else if (stopReason) {
                         var finishMap = { end_turn: 'stop', max_tokens: 'length', stop_sequence: 'stop', tool_use: 'tool_calls', refusal: 'content_filter' };
                         // Fable 5 (and Opus 4.7+ stop_details) refusals arrive as a
                         // SUCCESSFUL HTTP 200 stream with stop_reason 'refusal' — not an
@@ -7476,6 +7483,14 @@ function transformToResponses(body) {
     // convention two call sites have to remember.
     var modelSlug = _openaiNormalizeModelSlug(body && body.model) || 'gpt-6.2-sol';
     var quirks = _openaiModelQuirks[modelSlug] || {};
+    // GPT-6.2+ places top-level `instructions` AFTER `input`, outside the cached
+    // prefix, so the system prompt leads `input` as a developer message instead.
+    // Exact slugs only; quirks.needsInstructions restores the old shape when the
+    // backend insists on the field (runChatGPTOAuthStream's 400 handling).
+    var leadingDeveloper = /^gpt-6\.(?:2-(?:sol|astra)|3-astra)$/.test(modelSlug) && !quirks.needsInstructions;
+    if (leadingDeveloper && instructions) {
+        input.unshift({ type: 'message', role: 'developer', content: [{ type: 'input_text', text: instructions }] });
+    }
     if (reasoning && quirks.reasoningSummary === 'omit') delete reasoning.summary;
     else if (reasoning && quirks.reasoningSummary === 'auto') reasoning.summary = 'auto';
     var askedCtx = (body && body.reasoning && typeof body.reasoning === 'object') ? body.reasoning.context : null;
@@ -7490,6 +7505,7 @@ function transformToResponses(body) {
         include: ['reasoning.encrypted_content'],
         parallel_tool_calls: !(body && body.parallel_tool_calls === false) && !quirks.noParallelToolCalls
     };
+    if (leadingDeveloper) delete out.instructions;
     if (reasoning) out.reasoning = reasoning;
     if (tools.length) {
         out.tools = tools;
@@ -7608,6 +7624,24 @@ async function runChatGPTOAuthStream(requestBody, sink, abortSignal) {
         });
     }
 
+    // {param, message} of a 400 body: {error:{…}}, a bare error, or `detail`.
+    function parse400(errorText) {
+        var error = {};
+        try { var parsed = JSON.parse(errorText); error = (parsed && (parsed.error || parsed)) || {}; } catch (e) {}
+        return { param: typeof error.param === 'string' ? error.param : '', message: String(error.message || errorText || '') };
+    }
+    // A structured param is authoritative; the message is only read without one.
+    function errorNamesField(errorText, field) {
+        var err = parse400(errorText);
+        if (err.param) return err.param === field;
+        return new RegExp('(^|[^\\w.])' + field.replace(/\./g, '\\.') + '(?![\\w])', 'i').test(err.message);
+    }
+    function errorRequiresInstructions(errorText) {
+        var err = parse400(errorText);
+        if (err.param) return err.param === 'instructions';
+        return /\binstructions\b[^.]{0,40}\b(?:required|missing|must)\b|\b(?:required|missing)\b[^.]{0,40}\binstructions\b/i.test(err.message);
+    }
+
     // Only explicit rejection of this field/value may degrade public summaries.
     // Authentication, capacity and unrelated 400s keep their existing handling.
     function reasoningSummaryFallback(errorText, current) {
@@ -7658,6 +7692,12 @@ async function runChatGPTOAuthStream(requestBody, sink, abortSignal) {
         }
 
         var responsesBody = transformToResponses(requestBody);
+        // Keep-warm ping for a model whose backend rejected the output cap:
+        // never send it uncapped, just stop. Real requests carry no cap.
+        if (responsesBody.max_output_tokens !== undefined && (_openaiModelQuirks[responsesBody.model] || {}).noHeartbeat) {
+            complete(false);
+            return;
+        }
         // Stable per-chat session identity (openai/codex#5556): the backend
         // derives its prompt-cache routing from these headers, so the old
         // crypto.randomUUID()-per-request re-keyed the cache on EVERY turn and
@@ -7733,17 +7773,13 @@ async function runChatGPTOAuthStream(requestBody, sink, abortSignal) {
 
             errBodyText = null;
             if (res.status === 400) {
-                // TOLERANT 400 recovery. OpenAI's wording for a rejected Responses
-                // field is not stable ("Unknown parameter", "Unsupported value",
-                // "Invalid schema for …", plain `detail` strings), so instead of
-                // pattern-matching the message we DEGRADE the body one optimistic
-                // field at a time and retry. A retry is always strictly more
-                // conservative than the request that just failed, so a false
-                // positive costs one round trip and nothing else; a genuine 400
-                // (e.g. a bad tool schema) exhausts the ladder and is reported
-                // verbatim below. Each rung fires at most once, so the loop
-                // always makes progress. The verdict is memoised per model slug
-                // in _openaiModelQuirks, so later turns never re-send the field.
+                // 400 recovery: drop or change a field ONLY when the error names
+                // it (error.param, else the message), retry, and memoise the
+                // verdict per model slug in _openaiModelQuirks. A 400 that names
+                // no known field is reported verbatim below with no retry and no
+                // memo: guessing here once disabled prompt_cache_key for every
+                // later request because of an unrelated error. Each rung fires at
+                // most once, so the loop always makes progress.
                 try { errBodyText = await res.text(); } catch (e) { errBodyText = ''; }
                 // A client-version gate is NOT a body-shape problem: degrading
                 // reasoning.context / parallel_tool_calls cannot fix it, would
@@ -7759,15 +7795,22 @@ async function runChatGPTOAuthStream(requestBody, sink, abortSignal) {
                     else responsesBody.reasoning.summary = summaryFallback;
                     quirk.reasoningSummary = summaryFallback;
                     degraded = 'reasoning.summary (' + summaryFallback + ')';
-                } else if (responsesBody.reasoning && responsesBody.reasoning.context !== undefined) {
+                } else if (responsesBody.max_output_tokens !== undefined && errorNamesField(errBodyText, 'max_output_tokens')) {
+                    // Heartbeat only. No uncapped resend: stop pinging this model.
+                    quirk.noHeartbeat = true;
+                } else if (responsesBody.instructions === undefined && !quirk.needsInstructions && errorRequiresInstructions(errBodyText)) {
+                    quirk.needsInstructions = true;
+                    responsesBody = transformToResponses(requestBody);
+                    degraded = 'the leading developer message (using instructions)';
+                } else if (responsesBody.reasoning && responsesBody.reasoning.context !== undefined && errorNamesField(errBodyText, 'reasoning.context')) {
                     delete responsesBody.reasoning.context;
                     quirk.noReasoningContext = true;
                     degraded = 'reasoning.context';
-                } else if (responsesBody.parallel_tool_calls) {
+                } else if (responsesBody.parallel_tool_calls && errorNamesField(errBodyText, 'parallel_tool_calls')) {
                     responsesBody.parallel_tool_calls = false;
                     quirk.noParallelToolCalls = true;
                     degraded = 'parallel_tool_calls';
-                } else if (responsesBody.prompt_cache_key) {
+                } else if (responsesBody.prompt_cache_key && errorNamesField(errBodyText, 'prompt_cache_key')) {
                     // Standard Responses field (Codex CLI always sends it),
                     // but keep an escape hatch in case a backend variant
                     // rejects it — losing cache hits beats hard-failing.
@@ -8117,6 +8160,10 @@ async function runChatGPTOAuthStream(requestBody, sink, abortSignal) {
                     if (!Number.isFinite(totalTokens) || totalTokens < 0) totalTokens = inputTokens + outputTokens;
                     if (!Number.isFinite(cachedTokens) || cachedTokens < 0) cachedTokens = 0;
                     if (!Number.isFinite(reasoningTokens) || reasoningTokens < 0) reasoningTokens = 0;
+                    // Reads and writes are both subsets of input_tokens: detail only,
+                    // never added to the totals. Absent stays absent.
+                    var promptDetails = { cached_tokens: cachedTokens };
+                    if (Number.isFinite(inputDetails.cache_write_tokens) && inputDetails.cache_write_tokens >= 0) promptDetails.cache_write_tokens = inputDetails.cache_write_tokens;
                     emit({
                         id: chunkId,
                         object: 'chat.completion.chunk',
@@ -8127,7 +8174,7 @@ async function runChatGPTOAuthStream(requestBody, sink, abortSignal) {
                             prompt_tokens: inputTokens,
                             completion_tokens: outputTokens,
                             total_tokens: totalTokens,
-                            prompt_tokens_details: { cached_tokens: cachedTokens },
+                            prompt_tokens_details: promptDetails,
                             completion_tokens_details: { reasoning_tokens: reasoningTokens }
                         }
                     });
@@ -9839,7 +9886,8 @@ chrome.runtime.onInstalled.addListener(function() { _swResumeIfNeeded(); });
 // ships a floor ABOVE an old override wins, an override ABOVE the floor keeps
 // winning until the floor catches up.
 // Nov 2026: Fable 5.2 (claude-fable-5-2) requires 2.1.290.
-var CLAUDE_CLI_VERSION = '2.1.290';
+// Dec 2026: Opus 5.6 / Sonnet 5.6 were added in Claude Code 2.1.354.
+var CLAUDE_CLI_VERSION = '2.1.354';
 var CLAUDE_CLI_VERSION_OVERRIDE_KEY = 'claudeCliVersionOverride';
 var CLAUDE_CLI_UA_RULE_ID = 3000;
 var CLAUDE_CLI_SEMVER_RE = /^\d+\.\d+\.\d+$/;

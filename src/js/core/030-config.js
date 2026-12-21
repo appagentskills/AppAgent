@@ -160,17 +160,17 @@ var DEFAULT_API_PROVIDERS = [
         provider: 'z-ai'
     },
     {
-        // Sonnet 5.5 (Sept 2026) replaces the sonnet-5 OpenRouter default
+        // Sonnet 5.6 (Dec 2026) replaces the sonnet-5.5 OpenRouter default
         // (untouched copies are renamed by loadApiProviders,
         // core/130-indexeddb.js). 1M context, 128K max output, adaptive
         // thinking only — 'disabled' and budget_tokens are 400s, so
         // callOpenRouterStreaming never sends reasoning:{enabled:false} for it
-        // (SONNET_5_5_PLUS_RE below). 'high' stays the sane default effort.
-        name: 'sonnet-5.5',
-        model: 'anthropic/claude-sonnet-5.5',
+        // (CLAUDE_5_6_PLUS_RE below). 'medium' = model default effort.
+        name: 'sonnet-5.6',
+        model: 'anthropic/claude-sonnet-5.6',
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
         apiKey: '',
-        effort: 'high'
+        effort: 'medium'
     },
     {
         // Haiku 5.5 (2026-10-07) on OpenRouter (id verified in
@@ -225,20 +225,21 @@ var DEFAULT_API_PROVIDERS = [
         provider: 'google-vertex'
     },
     {
-        // Opus 5.5 (Sept 2026, Claude Code 2.1.280+) — dateless pinned id, 1M
+        // Opus 5.6 (Dec 2026, Claude Code 2.1.354+) replaces 'Opus 5.5'. Needs
+        // 30-day data retention (or eligible ZDR). Dateless pinned id, 1M
         // context, 128k max output. Adaptive thinking is ALWAYS ON (no
         // 'enabled'/'disabled' shape, default effort medium) and its thinking
         // blocks are conversation-bound like Fable 5.1 — the SW opts it into
         // the thinking-binding-controls + thinking-display-updates betas and
         // the block_binding drop_block opt-out via THINKING_BINDING_RE below.
-        // Requires the claude-cli User-Agent spoof to be ≥ 2.1.280 (server-side
+        // Requires the claude-cli User-Agent spoof to be recent enough (server-side
         // per-model minimum-version gate — see CLAUDE_CLI_VERSION in
         // background.js). The default current provider since Sept 2026, when the
-        // Opus 5 and Opus-4-8 entries were retired (PROVIDER_RENAMES → 'Opus 5.5').
+        // Opus 5 and Opus-4-8 entries were retired (PROVIDER_RENAMES → 'Opus 5.6').
         // Existing installs pick this entry up via the name-keyed default
         // merge in loadApiProviders (core/130-indexeddb.js).
-        name: 'Opus 5.5',
-        model: 'claude-opus-5-5',
+        name: 'Opus 5.6',
+        model: 'claude-opus-5-6',
         endpoint: 'https://api.anthropic.com/v1/messages',
         apiKey: 'oauth',
         // Nov 2026: default effort is medium (the model's own default; xhigh
@@ -254,16 +255,16 @@ var DEFAULT_API_PROVIDERS = [
     // loadApiProviders (core/130-indexeddb.js); stale selections / tier
     // aliases / chat pins follow PROVIDER_RENAMES below.
     {
-        // Sonnet 5.5 (Sept 2026) replaces 'Sonnet 5' (claude-sonnet-5) —
-        // dateless id, 1M context, 128K max output. Thinking is adaptive-only
-        // and conversation-bound (THINKING_BINDING_RE); thinking OFF maps to
-        // {type:'between_tools'} (see thinkingOffShapeFor below).
-        // Docs: https://platform.claude.com/docs/en/models/sonnet-5-5/whats-new-sonnet-5-5
-        name: 'Sonnet 5.5',
-        model: 'claude-sonnet-5-5',
+        // Sonnet 5.6 (Dec 2026) replaces 'Sonnet 5.5' — dateless id, 1M
+        // context, 128K max output. Thinking is always-on adaptive and
+        // conversation-bound (THINKING_BINDING_RE); 'between_tools' is a 400, so
+        // thinking OFF means effort 'low' (CLAUDE_5_6_PLUS_RE below).
+        // Docs: https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide
+        name: 'Sonnet 5.6',
+        model: 'claude-sonnet-5-6',
         endpoint: 'https://api.anthropic.com/v1/messages',
         apiKey: 'oauth',
-        effort: 'high',
+        effort: 'medium',
         isClaudeOAuth: true
     },
     {
@@ -884,16 +885,63 @@ var HAIKU_5_5_PLUS_RE = /claude-haiku-(?:5[.-](?:[5-9]|[1-9]\d)(?!\d)|[6-9]|\d{2
 function isHaiku55Plus(model) {
     return HAIKU_5_5_PLUS_RE.test(String(model || '').toLowerCase());
 }
+// Opus / Sonnet 5.6+ (Dec 2026) — thinking is always-on adaptive; BOTH
+// 'disabled' and 'between_tools' are 400s. The thinking-OFF switch therefore
+// sends effort 'low', the documented way to minimize thinking. Same regex shape
+// as OPUS_5_5_PLUS_RE (dated ids and '.'/'-' separators; not 5.0-5.5).
+// Docs: https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide
+var CLAUDE_5_6_PLUS_RE = /claude-(?:opus|sonnet)-(?:5[.-](?:[6-9]|[1-9]\d)(?!\d)|[6-9]|\d{2,})/;
+function isClaude56Plus(model) {
+    return CLAUDE_5_6_PLUS_RE.test(String(model || '').toLowerCase());
+}
 // Every model whose thinking blocks are conversation-bound (see above).
 var THINKING_BINDING_RE = new RegExp(FABLE_5_1_PLUS_RE.source + '|' + OPUS_5_5_PLUS_RE.source + '|' + SONNET_5_5_PLUS_RE.source + '|' + HAIKU_5_5_PLUS_RE.source);
 function isThinkingBindingModel(model) {
     return THINKING_BINDING_RE.test(String(model || '').toLowerCase());
 }
+// ─── Thinking bound to a changed conversation (Claude via OpenRouter) ───
+// A replayed thinking block 400s when anything before it changed. The docs say
+// to match only this sentence (the type is a generic invalid_request_error):
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation
+// OpenRouter may carry it in error.message or JSON-escaped in error.metadata.raw.
+function isThinkingPrefixMismatch(status, text) {
+    if (status != null && Number(status) !== 400) return false;
+    return /block is bound to a different conversation/i.test(String(text || ''));
+}
+// Remove reasoning_details of rows that are not from `epoch`. Copies changed
+// rows; returns the new array, or null when nothing had to go.
+function dropStaleReasoningRows(rows, epoch) {
+    if (!epoch || !Array.isArray(rows)) return null;
+    var out = null;
+    rows.forEach(function(row, i) {
+        if (!row || !row.reasoning_details || row.reasoning_epoch === epoch) return;
+        if (!out) out = rows.slice();
+        out[i] = Object.assign({}, row);
+        delete out[i].reasoning_details;
+        delete out[i].block_order;
+    });
+    return out;
+}
+// Strip all replayable thinking from one chat, in place. chat.reasoningEpoch
+// marks the reset: only rows stamped with it are replayed or persisted with
+// thinking, so a stale copy of the chat cannot bring removed blocks back.
+// Returns the number of rows stripped (0 = nothing to recover with).
+function resetChatReasoning(chat) {
+    var n = 0;
+    ((chat && chat.messages) || []).forEach(function(row) {
+        if (!row || !row.reasoning_details) return;
+        if (row.reasoning_details.length) n++;
+        delete row.reasoning_details;
+        delete row.block_order;
+    });
+    if (n) chat.reasoningEpoch = Math.max(Date.now(), (chat.reasoningEpoch || 0) + 1);
+    return n;
+}
 // Efforts at which {type:'between_tools'} is accepted (Sonnet 5.5).
 var BETWEEN_TOOLS_THINKING_EFFORTS = ['low', 'medium', 'high'];
 // The thinking object to send when the user's thinking-OFF switch is on, for
 // models with no accepted 'disabled' shape but a between_tools mode (Sonnet
-// 5.5+). Returns null for every other model (caller keeps its existing
+// 5.5 only: 5.6+ rejects it). Returns null for every other model (caller keeps its existing
 // behaviour). effort = the request effort, or null for the model default
 // (treated as in-range). Used by transformToAnthropic (background.js).
 // The xhigh/max → {type:'adaptive'} branch is a DEFENSIVE GUARD: the request
@@ -905,7 +953,7 @@ var BETWEEN_TOOLS_THINKING_EFFORTS = ['low', 'medium', 'high'];
 // {type:'disabled'}; xhigh/max → adaptive (same defensive guard).
 function thinkingOffShapeFor(model, effort) {
     var haiku = isHaiku55Plus(model);
-    if (!haiku && !isSonnet55Plus(model)) return null;
+    if (!haiku && (!isSonnet55Plus(model) || isClaude56Plus(model))) return null;
     if (effort && BETWEEN_TOOLS_THINKING_EFFORTS.indexOf(String(effort).toLowerCase()) === -1) {
         return { type: 'adaptive' };
     }
@@ -932,7 +980,7 @@ function anthropicCacheControl(kind) {
     return { type: 'ephemeral' };
 }
 
-var currentProvider = 'Opus 5.5'; // Default provider name (must match a provider in DEFAULT_API_PROVIDERS)
+var currentProvider = 'Opus 5.6'; // Default provider name (must match a provider in DEFAULT_API_PROVIDERS)
 
 // Old default-provider names → their renamed successors (the Opus 4.8
 // alignment). Used by loadProviderFromStorage (ui/070-dashboard-ui.js) as a
@@ -944,28 +992,32 @@ var currentProvider = 'Opus 5.5'; // Default provider name (must match a provide
 // migration list in core/130-indexeddb.js. Loaded in BOTH bundles
 // (page core tier + WORKER_SHARED_FILES).
 var PROVIDER_RENAMES = {
+    // Dec 2026: 5.6 supersedes the Opus 5.5 / Sonnet 5.5 seeds
+    'Opus 5.5': 'Opus 5.6',
+    'Sonnet 5.5': 'Sonnet 5.6',
+    'sonnet-5.5': 'sonnet-5.6',
     // Removed defaults (July 2026 alignment) fall back to the config default
     // (chain-collapsed straight to 'Opus 5.5': the old 'Opus-4-8' target was
     // retired in Sept 2026)
-    'opus-4.6': 'Opus 5.5',
-    'opus-4.8': 'Opus 5.5',
-    'haiku-4.5': 'Opus 5.5',
-    'Proxy': 'Opus 5.5',
+    'opus-4.6': 'Opus 5.6',
+    'opus-4.8': 'Opus 5.6',
+    'haiku-4.5': 'Opus 5.6',
+    'Proxy': 'Opus 5.6',
     // Sept 2026 tidy-up: Opus 5 / Opus-4-8 retired → Opus 5.5; Fable 5 →
     // Fable 5.1 (chain-collapsed straight to 'Fable 5.2': the 'Fable 5.1'
     // seed was retired in Nov 2026)
-    'Opus 5': 'Opus 5.5',
-    'Opus-4-8': 'Opus 5.5',
+    'Opus 5': 'Opus 5.6',
+    'Opus-4-8': 'Opus 5.6',
     'Fable 5': 'Fable 5.2',
     // Nov 2026: Fable 5.2 supersedes the Fable 5.1 seed
     'Fable 5.1': 'Fable 5.2',
     // Sept 2026: Sonnet 5 → Sonnet 5.5 (OpenRouter + OAuth seeds)
-    'sonnet-5': 'sonnet-5.5',
-    'Sonnet 5': 'Sonnet 5.5',
+    'sonnet-5': 'sonnet-5.6',
+    'Sonnet 5': 'Sonnet 5.6',
     // Renamed defaults → their July 2026 successors (chain-collapsed straight
     // to Sonnet 5.5: the old Sonnet 5 targets were retired in Sept 2026)
-    'sonnet-4.5': 'sonnet-5.5',
-    'sonnet-4.6': 'sonnet-5.5',
+    'sonnet-4.5': 'sonnet-5.6',
+    'sonnet-4.6': 'sonnet-5.6',
     // (Kimi K2.5 chain-collapses straight to GLM 5.3: the GLM 5.2 target
     // retired 2026-10-07)
     'Kimi K2.5': 'GLM 5.3',
@@ -986,11 +1038,11 @@ var PROVIDER_RENAMES = {
     // Nov 26 2026: GPT-6.2 Sol supersedes the gpt-6.1-sol OpenRouter default
     'gpt-6.1-sol': 'gpt-6.2-sol',
     'Gemini 3 Flash Preview': 'Gemini 4 Neon',
-    'Sonnet 4.6 OAuth': 'Sonnet 5.5',
+    'Sonnet 4.6 OAuth': 'Sonnet 5.6',
     // July 2026: the ' OAuth' suffix was dropped from the user-facing
     // default names (same providers, friendlier labels)
-    'Opus-4-8 OAuth': 'Opus 5.5',
-    'Sonnet 5 OAuth': 'Sonnet 5.5',
+    'Opus-4-8 OAuth': 'Opus 5.6',
+    'Sonnet 5 OAuth': 'Sonnet 5.6',
     // ChatGPT-OAuth seeds: the assumed gpt-5.1* slugs never existed on the
     // Codex backend for ChatGPT accounts
     // (chain-collapsed to GPT-6.2 Sol: the GPT-6 Sol seed retired 2026-09-30,

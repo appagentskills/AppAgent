@@ -546,15 +546,15 @@ function executeSetTldr(args, options) {
     var targetChatId = (options && options.chatId) || activeStreamingChatId || currentChatId;
     var chat = chats[targetChatId];
     if (!chat || !chat.messages) return { success: false, error: _hookChatMissingError(chat) };
-    var attached = attachAnswerCard(chat, 'tldr', text);
+    var attached = attachAnswerCard(chat, 'tldr', text, options && options.privateAnswer ? options.anchorUserIdx : undefined);
     if (!attached.success) return attached;
     // Success — reset the per-turn TLDR hook retry cap (mirrors how a
     // successful set_chat_title clears titleProvisional).
-    chat._tldrHookTries = 0;
+    if (!options || !options.privateAnswer) chat._tldrHookTries = 0;
     saveChatsToStorage();
     // Sync page mirror + re-render (mirrors chatTitleChanged pattern)
     if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
-        AgentEvents.emit('tldrChanged', { chatId: targetChatId, tldr: text });
+        AgentEvents.emit('tldrChanged', { chatId: targetChatId, answerIndex: options && options.privateAnswer ? chat.messages.indexOf(attached.target) : undefined, anchor: options && options.anchorUserIdx, tldr: text });
     } else if (typeof renderMessages === 'function') {
         renderMessages();
     }
@@ -709,14 +709,14 @@ function executeSetLinks(args, options) {
     var targetChatId = (options && options.chatId) || activeStreamingChatId || currentChatId;
     var chat = chats[targetChatId];
     if (!chat || !chat.messages) return { success: false, error: _hookChatMissingError(chat) };
-    var attached = attachAnswerCard(chat, 'links', links);
+    var attached = attachAnswerCard(chat, 'links', links, options && options.privateAnswer ? options.anchorUserIdx : undefined);
     if (!attached.success) return attached;
     // Success — reset the per-turn Links hook retry cap (mirrors executeSetTldr).
-    chat._linksHookTries = 0;
+    if (!options || !options.privateAnswer) chat._linksHookTries = 0;
     saveChatsToStorage();
     // Sync page mirror + re-render (mirrors tldrChanged pattern)
     if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
-        AgentEvents.emit('linksChanged', { chatId: targetChatId, links: links });
+        AgentEvents.emit('linksChanged', { chatId: targetChatId, answerIndex: options && options.privateAnswer ? chat.messages.indexOf(attached.target) : undefined, anchor: options && options.anchorUserIdx, links: links });
     } else if (typeof renderMessages === 'function') {
         renderMessages();
     }
@@ -736,14 +736,14 @@ function executeSetCaveat(args, options) {
     var targetChatId = (options && options.chatId) || activeStreamingChatId || currentChatId;
     var chat = chats[targetChatId];
     if (!chat || !chat.messages) return { success: false, error: _hookChatMissingError(chat) };
-    var attached = attachAnswerCard(chat, 'caveat', text);
+    var attached = attachAnswerCard(chat, 'caveat', text, options && options.privateAnswer ? options.anchorUserIdx : undefined);
     if (!attached.success) return attached;
     // Success — reset the per-turn caveat hook retry cap (mirrors executeSetTldr).
-    chat._caveatHookTries = 0;
+    if (!options || !options.privateAnswer) chat._caveatHookTries = 0;
     saveChatsToStorage();
     // Sync page mirror + re-render (mirrors tldrChanged pattern)
     if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
-        AgentEvents.emit('caveatChanged', { chatId: targetChatId, caveat: text });
+        AgentEvents.emit('caveatChanged', { chatId: targetChatId, answerIndex: options && options.privateAnswer ? chat.messages.indexOf(attached.target) : undefined, anchor: options && options.anchorUserIdx, caveat: text });
     } else if (typeof renderMessages === 'function') {
         renderMessages();
     }
@@ -6590,8 +6590,8 @@ function _wsChatProgressState(chat) {
     var last = null;
     for (var j = 0; j < chat.messages.length; j++) {
         var mm = chat.messages[j];
-        if (!mm || !Array.isArray(mm.tool_calls)) continue;
-        for (var t = 0; t < mm.tool_calls.length; t++) {
+        if (!mm) continue;
+        for (var t = 0; Array.isArray(mm.tool_calls) && t < mm.tool_calls.length; t++) {
             var tc = mm.tool_calls[t];
             if (!tc || !tc.function || tc.function.name !== 'update_action_state') continue;
             if (tc.id && !completed[tc.id]) continue;
@@ -6600,6 +6600,7 @@ function _wsChatProgressState(chat) {
                 if (args.state) last = args.state;
             } catch (e) { /* partial/streaming JSON — skip */ }
         }
+        if (mm.progressUpdate && mm.progressUpdate.state) last = mm.progressUpdate.state;
     }
     return last;
 }

@@ -411,6 +411,58 @@ function _hkIsSummaryTurn(chat, anchorUserIdx) {
     return !!(row && row.isSummaryRequest);
 }
 
+// Per-chat cap: 2 answers in a row whose private hook (including its bounded
+// recovery) failed to deliver a card stop further asks for it; success resets.
+var _HK_TRY_FIELDS = { set_chat_title: '_titleHookTries', set_tldr: '_tldrHookTries', set_links: '_linksHookTries' };
+function _hkCapped(chat, name) { return (chat[_HK_TRY_FIELDS[name]] || 0) >= 2; }
+function _hkCountFailure(id, chat, name) {
+    var field = _HK_TRY_FIELDS[name];
+    chat[field] = (chat[field] || 0) + 1;
+    if (name !== 'set_chat_title' || chat[field] < 2 || !chat.titleProvisional || !chat.title) return;
+    // Keep the provisional snippet as the final title, through the title lane
+    // so the clear persists and reaches every panel.
+    if (typeof _swHandleChatMetaUpdate === 'function') {
+        _swHandleChatMetaUpdate(id, { title: chat.title, titleUpdatedAt: Math.max(Date.now(), (chat.titleUpdatedAt || 0) + 1) });
+    } else {
+        delete chat.titleProvisional;
+        if (typeof saveChatsToStorage === 'function') saveChatsToStorage();
+    }
+}
+
+// The private hook adds no rows, so its terminal progress update is stored on
+// the answer row (like tldr/links): row order decides which update is latest,
+// and deleting or retrying the answer drops it.
+function _hkSaveProgressUpdate(id, chat, anchor, args) {
+    var update = {
+        state: args.state, icon: args.icon,
+        label: typeof args.label === 'string' ? args.label.substring(0, 60) : undefined,
+        tasks: Array.isArray(args.tasks) ? args.tasks : undefined,
+        output: typeof args.output === 'string' ? args.output.substring(0, 4000) : undefined,
+        status_message: args.status_message
+    };
+    var attached = attachAnswerCard(chat, 'progressUpdate', update, anchor);
+    if (!attached.success) return;
+    delete chat.progressStateOverride; // same as executeUpdateActionState
+    if (typeof saveChatsToStorage === 'function') saveChatsToStorage();
+    if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
+        AgentEvents.emit('actionStateChanged', { chatId: id, actionId: null, status: update.state,
+            progressUpdate: update, answerIndex: chat.messages.indexOf(attached.target), anchor: anchor });
+    }
+}
+
+var _privateHookStats = { attempts:0, empty:0, retries:0, applied:0, failures:0, incomplete:0,
+    settled:0, reasons:{}, lastOutcomes:[],
+    // Object.assign in sw_state samples age on read, without a timer.
+    get active() { return _privateHookPending.size; },
+    get activeAttempts() {
+        return Array.from(_privateHookPending.values()).slice(0, 12).map(function(p) {
+            return {seq:p.seq, retry:p.retry, ageMs:Math.max(0, Date.now() - p.start)};
+        });
+    }
+};
+var _privateHookPending = new Map();
+var _privateHookAnswers = new WeakSet();
+var _privateHookRetryUsed = new WeakSet();
 function executeAfterResponseHooks(chatId, anchorUserIdx) {
     var chat = chats[chatId];
     if (!chat || !chat.messages || chat.messages.length < 2) return;
@@ -426,35 +478,10 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
 
     // Auto-title hook. Provisional titles (first-message snippet set by the
     // page's updateChatTitle) still need upgrading to a model-generated title.
-    var needsTitle = false;
-    if (hooksEnabled.autoTitle && (!chat.title || chat.title === 'New Chat' || chat.titleProvisional)) {
-        // Retry cap (mirrors core/040-hooks-history.js): success clears
-        // titleProvisional via executeSetChatTitle, so reaching here again means
-        // the previous attempt failed. After 2 failures, keep the provisional
-        // snippet as the final title.
-        chat._titleHookTries = (chat._titleHookTries || 0) + 1;
-        if (chat._titleHookTries > 2) {
-            // FLUX-T1 (title lane): finalizing the provisional snippet is a
-            // title-state decision — route it through the lane so the clear
-            // persists AND rebroadcasts (panels drop their provisional flag
-            // too; the old bare delete+save left every panel provisional).
-            // Same title, fresh stamp, no rider ⇒ pair wins and clears.
-            if (typeof _swHandleChatMetaUpdate === 'function' && typeof chat.title === 'string' && chat.title) {
-                _swHandleChatMetaUpdate(chatId, { title: chat.title, titleUpdatedAt: Math.max(Date.now(), (chat.titleUpdatedAt || 0) + 1) });
-            } else {
-                delete chat.titleProvisional;
-                if (typeof saveChatsToStorage === 'function') saveChatsToStorage();
-            }
-        } else {
-            needsTitle = true;
-        }
-    }
-
-    // TLDR hook: ask for a TL;DR card on the final answer of the last real
-    // turn. Single attempt per answer (_tldrAsked, set BEFORE firing)
-    // prevents hook loops when the model fails to call set_tldr.
-    // Skipped on background chats (actions / sub-agents): the TL;DR card is
-    // never rendered there, so the extra hook LLM run would be pure waste.
+    var answer = findHookAnswerTarget(chat, _hkAnchor);
+    if (!answer || _privateHookAnswers.has(answer)) return;
+    // The per-chat failure caps (_hkCountFailure) stop asking after 2 answers.
+    var needsTitle = hooksEnabled.autoTitle && !_hkCapped(chat, 'set_chat_title') && (!chat.title || chat.title === 'New Chat' || chat.titleProvisional);
     var needsTldr = false;
     if (hooksEnabled.autoTldr && !chat.isBackground) {
         var tldrTarget = findHookAnswerTarget(chat, _hkAnchor);
@@ -471,15 +498,8 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
             if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
                 AgentEvents.emit('tldrChanged', { chatId: chatId, tldr: tldrTarget.tldr });
             }
-        } else if (tldrTarget && !tldrTarget.tldr && !tldrTarget._tldrAsked) {
-            // Retry cap mirroring _titleHookTries: a successful set_tldr
-            // resets the counter (executeSetTldr); repeated failures stop
-            // burning an extra LLM run on every subsequent response.
-            chat._tldrHookTries = (chat._tldrHookTries || 0) + 1;
-            if (chat._tldrHookTries <= 2) {
-                tldrTarget._tldrAsked = true;
-                needsTldr = true;
-            }
+        } else if (tldrTarget && !tldrTarget.tldr && !tldrTarget._tldrAsked && !_hkCapped(chat, 'set_tldr')) {
+            needsTldr = true;
         }
     }
 
@@ -499,10 +519,6 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
         }
     }
 
-    // Links hook: ask for a list of relevant links (PRs, diffs, records, docs)
-    // on the final answer of the last real turn. Single attempt per answer
-    // (_linksAsked, set BEFORE firing) prevents hook loops when the model fails
-    // to call set_links. Skipped on background chats (never rendered there).
     var needsLinks = false;
     if (hooksEnabled.autoLinks && !chat.isBackground) {
         var linksTarget = findHookAnswerTarget(chat, _hkAnchor);
@@ -513,15 +529,8 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
             if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
                 AgentEvents.emit('linksChanged', { chatId: chatId, links: linksTarget.links });
             }
-        } else if (linksTarget && !linksTarget.links && !linksTarget._linksAsked) {
-            // Retry cap mirroring _tldrHookTries: a successful set_links resets
-            // the counter (executeSetLinks); repeated failures stop burning an
-            // extra LLM run on every subsequent response.
-            chat._linksHookTries = (chat._linksHookTries || 0) + 1;
-            if (chat._linksHookTries <= 2) {
-                linksTarget._linksAsked = true;
-                needsLinks = true;
-            }
+        } else if (linksTarget && !linksTarget.links && !linksTarget._linksAsked && !_hkCapped(chat, 'set_links')) {
+            needsLinks = true;
         }
     }
 
@@ -541,20 +550,11 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
         if (caveatTarget && !caveatTarget.caveat && relocateAnswerCard(chat, 'caveat', _hkAnchor)) {
             // Spontaneous mid-run set_caveat — relocate onto the final answer,
             // same as the tldr/links branches; hook satisfied, no extra LLM run.
-            chat._caveatHookTries = 0;
             if (typeof saveChatsToStorage === 'function') saveChatsToStorage();
             if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
                 AgentEvents.emit('caveatChanged', { chatId: chatId, caveat: caveatTarget.caveat });
             }
         } else if (caveatTarget && !caveatTarget.caveat && !caveatTarget._caveatAsked) {
-            // Reaching a fresh (not-yet-asked) answer target = a NEW answer.
-            // Clear any try-count carried over from earlier answers: a caveat
-            // "skip" is a valid outcome (not a failure), so — unlike tldr's
-            // chat-wide cap — it must NOT accumulate across answers and
-            // permanently suppress the offer. The per-message _caveatAsked flag
-            // (set only when the task is actually pushed) is the once-per-answer
-            // guard; _caveatHookTries stays a within-answer safety ceiling.
-            if ((chat._caveatHookTries || 0) >= 2) chat._caveatHookTries = 0;
             caveatEligible = true;
         }
     }
@@ -603,6 +603,12 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
                 // runs) continue the user's turn.
                 if (!_progSeenBoundary && !_pm.isHookMessage && ((typeof _isRealUserRow === 'function') ? _isRealUserRow(_pm)
                     : (_pm.role === 'user' && (!_pm.injected || _pm.hasUserText === true)))) _progSeenBoundary = true;
+                // A private hook's update lives on its answer row, after that
+                // row's own tool_calls (collectAllActionUpdates order).
+                if (!_progHasCard && _pm.progressUpdate) {
+                    _progHasCard = true;
+                    _progLatestState = _pm.progressUpdate.state || null;
+                }
                 if (_pm.role === 'assistant' && Array.isArray(_pm.tool_calls) && _pm.tool_calls.length) {
                     if (!_progSeenBoundary) _progTurnUsedTools = true;
                     if (!_progHasCard) {
@@ -631,10 +637,6 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
             // no card at all but the run actually used tools (a pure
             // conversational answer has nothing to finalize).
             if (!_progAlreadyFinal && (_progHasCard || _progTurnUsedTools)) {
-                // Same per-answer reset semantics as the caveat hook: a "skip"
-                // is a valid outcome, so the try-count must not accumulate
-                // across answers. _progressAsked is the once-per-answer guard.
-                if ((chat._progressHookTries || 0) >= 2) chat._progressHookTries = 0;
                 progressEligible = true;
             }
         }
@@ -643,7 +645,7 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
     // Progress may fire STANDALONE: compute the will-push decision up front so
     // the early-return guard, the caveat piggyback gate and the actual push
     // below all agree. Mirrors the push-time conditions minus tasks.length.
-    var progressWillPush = progressEligible && (chat._progressHookTries || 0) < 2;
+    var progressWillPush = progressEligible;
 
     // Caveat is piggyback-only: it must NEVER force a run on its own, so it is
     // deliberately excluded from this early-return guard. Progress CAN force a
@@ -658,31 +660,20 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
     if (needsTitle) tasks.push('set a concise chat title (max 50 chars) using the set_chat_title tool');
     if (needsTldr) tasks.push('provide a TL;DR of ' + (_hkWakeRun ? 'everything since the user\'s last message' : 'your answer') + ' using the set_tldr tool (1-2 short sentences, max 280 chars)');
     if (needsLinks) tasks.push('provide any relevant links using the set_links tool — call it as set_links({links: [{title, url}, ...]}) for anything the user may want to look into (PRs, diffs, ServiceNow records, docs); pass an empty links array if there is nothing worth linking');
-    // Piggyback the OPTIONAL caveat task — only when another hook is already
-    // firing (tasks.length > 0) and the retry ceiling isn't hit — and set the
-    // per-message asked flag / bump the try-count ONLY here, when it is really
-    // pushed. This guarantees a caveat-only turn never burns an extra LLM run.
     var caveatPushed = false;
     var caveatTaskNum = 0;
     // tasks.length > 0 covers title/tldr/links; progressWillPush lets the
     // caveat ride along on a standalone progress-finalize run too (the run is
     // already happening — the caveat still never forces one itself).
-    if (caveatEligible && (tasks.length > 0 || progressWillPush) && (chat._caveatHookTries || 0) < 2) {
+    if (caveatEligible && (tasks.length > 0 || progressWillPush)) {
         tasks.push('optionally call the set_caveat tool — set_caveat({caveat: "..."}) with a short warning (1-2 sentences) — only if your answer contains something the user must not miss — you deviated from the plan or instructions, made an assumption that needs double-checking, left the work partially incomplete, or ended with a question or requested action the user might overlook; don\'t flag routine always-visible follow-ups — e.g. "extension needs to be reloaded" or "PR not merged yet" — those are already shown to the user; only flag things the user would otherwise miss; if there is nothing like that, don\'t call set_caveat');
-        caveatTarget._caveatAsked = true;
-        chat._caveatHookTries = (chat._caveatHookTries || 0) + 1;
         caveatPushed = true;
         caveatTaskNum = tasks.length;
     }
-    // Append the OPTIONAL chat-progress task — may fire standalone (unlike the
-    // caveat) via progressWillPush; flags/tries bumped only when the task is
-    // really pushed.
     var progressPushed = false;
     var progressTaskNum = 0;
     if (progressWillPush) {
         tasks.push('finalize the chat progress card by calling the update_action_state tool with the appropriate terminal state — `pr_opened` if a PR was opened/pushed during this task, `finished_with_caveat` if you are also flagging a caveat with set_caveat, `error` if the task failed, otherwise `finished` — passing the full tasks array (all marked done) and a short markdown `output` summary' + (_hkWakeRun ? ' of everything since the user\'s last message' : '') + '; skip this call entirely if no substantive work was done (pure conversational answer)');
-        progressTarget._progressAsked = true;
-        chat._progressHookTries = (chat._progressHookTries || 0) + 1;
         progressPushed = true;
         progressTaskNum = tasks.length;
     }
@@ -704,60 +695,169 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
         }
     }
 
-    var _hookIsSilent = !hooksEnabled.showHookMessages;
-    // Per-chat flag (see worker/000-runtime-globals.js): only THIS chat's
-    // finish may consume/clear it — concurrent chats no longer clobber each
-    // other's silent-hook window.
-    if (_hookIsSilent) _silentHookRunningByChat[chatId] = true;
-    // Tell the page to mirror the silent-hook flag so its render gates
-    // suppress this hook's streaming output (prevents the flash of lines
-    // that appear then disappear). Cleared via silentHookState(false) at the
-    // agent-loop reset. No-op when the hook isn't silent. The page keeps a
-    // per-chat _silentHookChats map, so other chats' UI is unaffected.
-    if (_hookIsSilent && typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
-        AgentEvents.emit('silentHookState', { active: true, chatId: chatId });
+    _privateHookAnswers.add(answer);
+    return _runPrivateAnswerHook(chatId, chat, answer, _hkAnchor, instruction, {
+        set_chat_title: needsTitle, set_tldr: needsTldr, set_links: needsLinks,
+        set_caveat: caveatPushed, update_action_state: progressPushed
+    }).catch(function(err) { _privateHookStats.failures++; console.warn('[hooks] private request failed', err instanceof ReferenceError ? 'missing dependency' : 'request or dispatch'); });
+}
+
+// No runAgent, history swap, progress ownership or foreground abort slot.
+// The prompt requests one parallel batch. Discard prose and never feed results
+// back into a conversation. Restrict execution, not the cached tool schema.
+// Hold the exact object through hydration, dispatch and retries, not its id.
+// Overlapping answers may settle in either order; never pin a replacement.
+var _privateHookPins = new WeakMap();
+async function _runPrivateAnswerHook(id, chat, answer, anchor, instruction, requested) {
+    _privateHookPins.set(chat, (_privateHookPins.get(chat) || 0) + 1);
+    try {
+        return await _dispatchPrivateAnswerHook(id, chat, answer, anchor, instruction, requested);
+    } finally {
+        var remaining = _privateHookPins.get(chat) - 1;
+        if (remaining) _privateHookPins.set(chat, remaining);
+        else _privateHookPins.delete(chat);
     }
-    // MEMFIX-FU (M1): normally the chat was hydrated by the run-agent gate
-    // (worker/130-port-bridge.js) before the turn that just finished, so this
-    // tail stays fully synchronous — the loop's guard-preservation logic in
-    // app/030-agent-loop.js relies on the recursive runAgent re-setting
-    // runningChatIds synchronously in the common case. But when the finished
-    // run was started through an ungated path on a payload-evicted chat, the
-    // push + save below would be silently skipped by the evicted-put guard
-    // (hook row lost on SW restart) and the recursive run would build
-    // image_url:{url: undefined} vision blocks — hydrate first in that (rare)
-    // case. ensureChatPayloads never rejects by contract
-    // (core/130-indexeddb.js); the rejection arm is purely defensive and
-    // still delivers the hook run.
-    var _hookDeliver = function() {
-        var hchat = chats[chatId];
-        // TOMBSTONE: this re-read happens AFTER the ensureChatPayloads await
-        // below, so the user can have deleted the chat in the gap — the
-        // 'update-chat' explicit-delete lane (worker/130-port-bridge.js)
-        // installs a {messages: [], _deleted: true} tombstone in this very
-        // map. Pushing the hook message onto it would give it
-        // messages.length === 1, which re-admits it to `desired`
-        // (worker/115-storage.js:116), drops it out of the explicit-delete
-        // lane (:153) and RE-PUTS the deleted row — and the runAgent() below
-        // would start a fresh LLM run on a deleted chat. Bail out.
-        if (!hchat || hchat._deleted || !Array.isArray(hchat.messages)) return;
-        hchat.messages.push({
-            role: 'user',
-            content: instruction,
-            isHookMessage: true
+}
+
+async function _dispatchPrivateAnswerHook(id, chat, answer, anchor, instruction, requested) {
+    var rows = chat.messages, size = rows.length, index = rows.indexOf(answer);
+    if (typeof anchor !== 'number' || rows[anchor]?.role !== 'user' || rows[anchor].isHookMessage) {
+        for (anchor = index - 1; anchor >= 0; anchor--) {
+            if (rows[anchor].role === 'user' && !rows[anchor].isHookMessage) break;
+        }
+    }
+    var user = rows[anchor], text = answer.content, title = chat.title, stamp = chat.titleUpdatedAt;
+    var userContent = user && user.content;
+    function staleReason() {
+        if (chats[id] !== chat) return 'chatChanged';
+        if (chat._deleted) return 'deleted';
+        if (!Array.isArray(chat.messages)) return 'noRows';
+        if (chat.messages[index] !== answer) return 'answerChanged';
+        if (answer.content !== text) return 'contentChanged';
+        if (chat.messages[anchor] !== user || (user && user.content !== userContent)) return 'userChanged';
+        if (findHookAnswerTarget(chat, anchor) !== answer) return 'targetChanged';
+    }
+    function valid() { return !staleReason(); }
+    function sameTurnTail() {
+        return chat.messages.length >= size && chat.messages.slice(index + 1).every(function(row) {
+            return row.role === 'assistant' && row.isSummary === true && row.content === '' && !row.tool_calls;
         });
-        if (typeof saveChatsToStorage === 'function') saveChatsToStorage();
-        // Recursive runAgent — passes chatId explicitly because the SW has no
-        // currentChatId fallback (unlike the page bundle's hook).
-        runAgent(chatId);
-    };
-    if (chat._payloadsEvicted && typeof ensureChatPayloads === 'function') {
-        ensureChatPayloads(chatId).then(_hookDeliver, function(err) {
-            console.warn('[hooks] after-response hydration failed for', chatId, err);
-            _hookDeliver();
-        });
-    } else {
-        _hookDeliver();
+    }
+    if (chat._payloadsEvicted) await ensureChatPayloads(id);
+    if (!valid() || chat.messages.length !== size) return console.warn('[hooks] snapshot: stale rows');
+    var span = findHookAnswerSpan(chat, anchor);
+    if (!span || span.target !== answer || span.lastUserIdx !== anchor) return console.warn('[hooks] snapshot: stale span');
+    // Bound the snapshot before a later checkpoint can replace this turn.
+    var history = chat.messages.slice(0, span.endIdx + 1).map(function(row) { return Object.assign({}, row); });
+    async function attempt(instruction, retryName) {
+        var input = checkpointMessages(history).concat({role:'user', content:instruction, isHookMessage:true});
+        var reply, noop = function() {};
+        var enabled = new Set(getEnabledTools(id).map(function(tool) { return tool.function.name; }));
+        var stats = _privateHookStats, seq = ++stats.attempts, start = Date.now();
+        var reason, applied = 0;
+        _privateHookPending.set(seq, {seq:seq, start:start, retry:!!retryName});
+        try {
+            try {
+                await callLLMStreaming(input, noop, noop, noop, function(final) { reply = final; }, noop, id,
+                    {startTime: Date.now(), privateHook: true, retryNames: retryName ? [retryName] : undefined});
+            } catch (err) {
+                // Retain ownership; only pre-completion transient errors may fall through.
+                var transient = /offline|network|failed to fetch|timeout|timed out|temporar|\b(408|429|5\d\d)\b/i.test(String(err));
+                reason = err?.name === 'AbortError' ? 'aborted' : 'streamError';
+                if (!transient || err?.name === 'AbortError' || reply) throw err;
+                reason = 'transient';
+                _privateHookStats.failures++;
+            }
+            var options = {chatId:id, privateAnswer:answer, anchorUserIdx:anchor};
+            var rawCalls = reply?.tool_calls, calls = rawCalls || [];
+            if (reply?.aborted) { reason = 'aborted'; return; }
+            if (!Array.isArray(calls) || (reply?.malformedToolCalls && !calls.length)) { reason = 'malformed'; return true; }
+            // Preserve empty counting and retry eligibility for falsy wire values.
+            if (rawCalls != null && !rawCalls) reason = 'malformed';
+            if (!reason) reason = !reply ? 'noReply' : !calls.length ? 'empty' : 'ignored';
+            if (!calls.length) _privateHookStats.empty++;
+            for (var i = 0; i < calls.length; i++) {
+                var fn = calls[i] && calls[i].function;
+                if (!fn || (retryName && fn.name !== retryName) || !enabled.has(fn.name) || !requested[fn.name]) continue;
+                var stale = staleReason();
+                if (stale) { reason = stale; return console.warn('[hooks] dispatch: stale target'); }
+                reason = 'invalidArgs';
+                var args;
+                try { args = JSON.parse(fn.arguments); } catch (_) { continue; }
+                if (!args || typeof args !== 'object') continue;
+                reason = 'notApplied';
+                var result = null;
+                switch (fn.name) {
+                    case 'set_chat_title':
+                        if (chat.title === title && chat.titleUpdatedAt === stamp) result = executeSetChatTitle(args, options);
+                        break;
+                    case 'set_tldr': if (!answer.tldr) result = executeSetTldr(args, options); break;
+                    case 'set_links': if (!answer.links) result = executeSetLinks(args, options); break;
+                    case 'set_caveat': if (!answer.caveat) result = executeSetCaveat(args, options); break;
+                    case 'update_action_state':
+                        // Reject both an existing later turn and growth during streaming.
+                        if (sameTurnTail() && !runningChatIds[id] &&
+                            ['finished','pr_opened','finished_with_caveat','done','error'].includes(args.state)) {
+                            result = await executeTool(fn.name, args, index, {chatId:id, toolCallId:calls[i].id});
+                            // The answer may have been edited or removed meanwhile.
+                            if (result && result.success && valid()) _hkSaveProgressUpdate(id, chat, anchor, args);
+                        }
+                        break;
+                }
+                if (result && result.success) {
+                    requested[fn.name] = false;
+                    if (_HK_TRY_FIELDS[fn.name]) chat[_HK_TRY_FIELDS[fn.name]] = 0;
+                    _privateHookStats.applied++;
+                    applied++;
+                }
+            }
+            if (applied) reason = 'applied';
+            return true;
+        } catch (error) {
+            if (reason !== 'aborted' && reason !== 'streamError') reason = 'dispatchError';
+            throw error;
+        } finally {
+            _privateHookPending.delete(seq);
+            stats.settled++;
+            stats.reasons[reason] = (stats.reasons[reason] || 0) + 1;
+            stats.lastOutcomes.push({seq:seq, retry:!!retryName, reason:reason, applied:applied,
+                durationMs:Math.max(0, Date.now() - start)});
+            if (stats.lastOutcomes.length > 12) stats.lastOutcomes.shift();
+        }
+    }
+    function stillNeeded(name) {
+        if (!requested[name]) return false;
+        return name === 'set_chat_title' ? hooksEnabled.autoTitle && chat.title === title &&
+            chat.titleUpdatedAt === stamp && (!title || title === 'New Chat' || chat.titleProvisional) :
+            !chat.isBackground && (name === 'set_tldr' ? hooksEnabled.autoTldr && !answer.tldr && !answer._tldrAsked :
+                hooksEnabled.autoLinks && !answer.links && !answer._linksAsked);
+    }
+    // Counted once per answer. Aborts and stale targets are not failures.
+    function countFailures() {
+        if (!valid()) return;
+        Object.keys(_HK_TRY_FIELDS).forEach(function(name) { if (stillNeeded(name)) _hkCountFailure(id, chat, name); });
+    }
+    async function tryAttempt(instruction, name) {
+        try { return await attempt(instruction, name); }
+        catch (err) { if (err?.name !== 'AbortError') countFailures(); throw err; }
+    }
+    if (!await tryAttempt(instruction)) return;
+    // One bounded pass: required with several tools only guarantees ONE call.
+    if (!_privateHookRetryUsed.has(answer)) {
+        var names = ['set_chat_title','set_tldr','set_links'];
+        for (var name of names) {
+            if (!requested[name]) continue;
+            if (!valid() || !sameTurnTail() || runningChatIds[id]) break;
+            if (!stillNeeded(name) || !getEnabledTools(id).some(function(t) { return t.function.name === name; })) continue;
+            _privateHookRetryUsed.add(answer);
+            _privateHookStats.retries++;
+            if (!await tryAttempt('For the completed answer call only ' + name + ' now. No prose.', name)) return;
+        }
+    }
+    countFailures();
+    if (requested.set_tldr || requested.set_links || requested.set_chat_title) {
+        _privateHookStats.incomplete++;
+        console.warn('[hooks] dispatch: required card missing', !!requested.set_tldr, !!requested.set_links, !!requested.set_chat_title);
     }
 }
 

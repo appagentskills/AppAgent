@@ -636,6 +636,7 @@ async function lfWriteFileBytes(folder, path, bytes, opts) {
     var w = await fh.createWritable();
     await w.write(bytes);
     await w.close();
+    await agentSkillsChanged(folder, segs);
     return { folder: f.entry.id, path: segs.join('/'), size: bytes.length };
 }
 async function lfMkdir(folder, path) {
@@ -654,6 +655,7 @@ async function lfDeleteEntry(folder, path, recursive) {
     var parent = await _lfDirAt(f.root, segs.slice(0, -1), false);
     try { await parent.removeEntry(segs[segs.length - 1], { recursive: !!recursive }); }
     catch (e) { throw _lfErr('Delete failed for ' + segs.join('/') + ': ' + (e && e.message || e) + (recursive ? '' : ' (non-empty directory? pass recursive:true)'), (e && e.name === 'NotFoundError') ? 'NOT_FOUND' : 'DELETE_FAILED'); }
+    await agentSkillsChanged(folder, segs);
     return true;
 }
 async function lfGrep(folder, path, pattern, opts) {
@@ -1037,4 +1039,93 @@ async function executeLocalFolder(args, options) {
         }
         return { success: false, error: msg, code: (e && e.code) || undefined };
     }
+}
+
+// Agent Files are documentation, never imported into the executable skill registry.
+var agentFileCatalog = [], agentFileGeneration = 0;
+function agentSkillId(id) {
+    return typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(id);
+}
+function agentSkillMeta(id, text) {
+    var header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+    var fields = header ? header[1] : '';
+    function compact(match, limit) {
+        return match ? match[1].trim().replace(/^['"]|['"]$/g, '').replace(/\s+/g, ' ').slice(0, limit) : '';
+    }
+    var heading = /^# +(.+)$/m.exec(text);
+    return { id: id, name: compact(/^name: *(.*)$/m.exec(fields), 72) || compact(heading, 72) || id,
+        description: compact(/^description: *(.*)$/m.exec(fields), 200) };
+}
+var agentScanPending;
+function refreshAgentSkills(invalidate) {
+    if (invalidate === true) {
+        agentFileCatalog = [];
+        ++agentFileGeneration;
+    }
+    if (!agentScanPending) {
+        agentScanPending = (async function() {
+            try {
+                do {
+                    var epoch = agentFileGeneration;
+                    await scanAgentSkills(epoch);
+                } while (epoch !== agentFileGeneration);
+            } finally { agentScanPending = null; }
+        })();
+    }
+    return agentScanPending;
+}
+async function scanAgentSkills(generation) {
+    var next = [];
+    try {
+        // Stream OPFS directly: the interactive ls cap must not hide later skills.
+        var folder = await lfResolveFolder('virtual');
+        var dirs = await _lfDirAt(folder.root, ['skills'], false);
+        for await (var dir of dirs.values()) {
+            if (generation !== agentFileGeneration) return;
+            if (dir.kind !== 'directory' || !agentSkillId(dir.name)) continue;
+            try {
+                var file = await lfGetFile('virtual', 'skills/' + dir.name + '/SKILL.md');
+                var text = await file.file.slice(0, 8192).text();
+                if (text.trim()) next.push(agentSkillMeta(dir.name, text));
+            } catch (_) { /* Missing or unreadable manifest. */ }
+        }
+    } catch (_) { /* Optional virtual directory. */ }
+    if (generation === agentFileGeneration) agentFileCatalog = next;
+}
+function agentSkillSummary(registry) {
+    return agentFileCatalog.filter(function(s) { return !Object.prototype.hasOwnProperty.call(registry, s.id); }).map(function(s) {
+        return '- ' + s.name + ' (id: ' + s.id + ') [Agent Files]' + (s.description ? ': ' + s.description : '') + '\n';
+    }).join('');
+}
+var agentSkillChannel;
+async function agentSkillsChanged(folder, parts) {
+    if (!lfIsVirtualFolderRef(folder) || parts[0] !== 'skills') return;
+    if (agentSkillChannel) agentSkillChannel.postMessage(null);
+    await refreshAgentSkills(true);
+}
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id && typeof BroadcastChannel === 'function') {
+    agentSkillChannel = new BroadcastChannel('agent-files-skills');
+    agentSkillChannel.onmessage = function() { refreshAgentSkills(true); };
+}
+async function readAgentSkill(args) {
+    var id = args.skill_id;
+    if (!agentSkillId(id)) return { success: false, error: 'Invalid skill ID' };
+    var root = 'skills/' + id + '/';
+    try {
+        var manifest = await lfReadFileBytes('virtual', root + 'SKILL.md');
+        var text = new TextDecoder().decode(manifest.bytes);
+        if (!text.trim()) throw new Error('Empty manifest');
+        if (args.action === 'read_file') {
+            var name = args.filename;
+            if (!name || lfNormalizePath(name) !== name || /:/.test(name)) throw new Error('Invalid filename');
+            var asset = await lfReadFileBytes('virtual', root + name);
+            if (lfIsBinary(name, asset.bytes)) throw new Error('Expected text');
+            return { success: true, filename: name, type: 'text', content: new TextDecoder().decode(asset.bytes) };
+        }
+        var tree = await lfListDir('virtual', root, { recursive: true });
+        var files = tree.entries.filter(function(e) { return e.kind === 'file' && e.path !== root + 'SKILL.md'; })
+            .map(function(e) { return { filename: e.path.slice(root.length), type: 'file' }; });
+        return { success: true, skill: { id: id, title: agentSkillMeta(id, text).name, content: text,
+            tags: [], is_active: false, source: 'Agent Files' }, files: files, truncated: tree.truncated };
+    } catch (_) { return { success: false, error: 'Skill or text file not found: ' + id }; }
 }

@@ -790,7 +790,12 @@ async function saveActiveSkills() {
     await setSetting('activeSkills', activeSkills);
 }
 
-async function loadActiveSkills() {
+async function loadActiveSkills(panelBoot) {
+    // Worker prompts are synchronous: keep their readiness barrier, not the panel's.
+    if (typeof refreshAgentSkills === 'function') {
+        var discovery = refreshAgentSkills();
+        if (panelBoot !== true) await discovery;
+    }
     activeSkills = (await getSetting('activeSkills', {})) || {};
     // H20: drop tools of skills that are no longer active. Without this a
     // re-run (the SW 'skills-refresh' handler) only ever ADDED tools, so a

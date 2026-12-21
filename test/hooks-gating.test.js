@@ -92,13 +92,14 @@ describe('handoff summary turn skips after-response hooks (worker/020-page-stubs
         var runs = [];
         var M = await loadModules(['src/js/tools/020-tool-execution.js', 'src/js/worker/020-page-stubs.js'], { lenient: true, globals: {
             window: fakeWindow(), chrome: fakeChrome(), chats: G.chats, hooksEnabled: G.hooksEnabled,
-            _silentHookRunningByChat: {}, saveChatsToStorage: function() {}, runAgent: function(id) { runs.push(id); }
+            _silentHookRunningByChat: {}, saveChatsToStorage: function() {}, checkpointMessages: function(rows) { return rows; }, getEnabledTools: function() { return []; },
+            callLLMStreaming: function(rows) { runs.push(rows[rows.length - 1]); }
         }});
         if (M.hooksEnabled && M.hooksEnabled !== G.hooksEnabled) Object.assign(M.hooksEnabled, G.hooksEnabled);
         var store = (M.chats && typeof M.chats === 'object') ? M.chats : G.chats;
         store.c1 = { id: 'c1', title: 'New Chat', titleProvisional: true, messages: rows };
         var before = rows.length;
-        M.executeAfterResponseHooks('c1', anchor);
+        await M.executeAfterResponseHooks('c1', anchor);
         return { M: M, runs: runs, added: rows.length - before };
     }
     function prior() {
@@ -124,7 +125,7 @@ describe('handoff summary turn skips after-response hooks (worker/020-page-stubs
         var rows = prior().concat([{ role: 'user', content: 'explain' }, { role: 'assistant', content: LONG }]);
         var r = await run(rows, 4);
         assert.strictEqual(r.runs.length, 1, 'hook run fires');
-        assert.ok(r.added >= 1, 'hook message pushed');
+        assert.strictEqual(r.added, 0, 'hook stays private');
         assert.strictEqual(r.M._hkIsSummaryTurn({ messages: rows }, 4), false);
     });
     test('a real user row after an earlier summary request is not gated', async function() {

@@ -755,7 +755,7 @@
   "Caveat Warning": "Avertissement de mise en garde",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Demander à l'agent de finaliser la carte de progression de la conversation après chaque réponse avec un état final (terminé, PR ouverte, terminé avec mise en garde ou échec), affiché sous forme de badge sur les cartes de conversation et la pastille de l'en-tête. Ignoré pour les réponses purement conversationnelles.",
   "Auto chat progress": "Progression automatique de la conversation",
-  "Display hook messages and responses in chat": "Afficher les messages et les réponses des crochets dans la conversation",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Afficher les messages des crochets enregistrés dans les anciennes conversations. Les nouveaux crochets s'exécutent en privé et n'ajoutent aucun message.",
   "Show Hook Messages": "Afficher les messages des crochets",
   "Large Content Caching": "Mise en cache du contenu volumineux",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Les résultats volumineux sont mis en cache automatiquement afin que l'agent puisse les parcourir sans surcharger la conversation. Par défaut : 4 k jetons.",

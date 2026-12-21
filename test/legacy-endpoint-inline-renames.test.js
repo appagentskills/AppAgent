@@ -34,7 +34,7 @@ async function _pipeline() {
 var OR = 'https://openrouter.ai/api/v1/chat/completions';
 var LEGACY_STORE = [{ id: 'openrouter', name: 'OpenRouter', url: OR, apiKey: '' }];
 var MODELS = [
-    ['sonnet-5.5', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', effort: 'high' }, { context_length: 1000000, maxTokens: 64000 }, { maxTokens: 64000 }],
+    ['sonnet-5.6', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', effort: 'high' }, { context_length: 1000000, maxTokens: 64000 }, { maxTokens: 64000 }],
     ['GLM 5.3', { name: 'GLM 5.2', model: 'z-ai/glm-5.2', provider: 'z-ai' }, { context_length: 1048576, maxTokens: 64000, thinkingBudget: 40000 }, { maxTokens: 64000, thinkingBudget: 40000 }],
     ['Gemini 4 Neon', { name: 'Gemini 3.5 Flash', model: 'google/gemini-3.5-flash' }, { context_length: 1048576, maxTokens: 64000, thinkingBudget: 50000 }, { maxTokens: 64000, thinkingBudget: 50000 }]
 ];

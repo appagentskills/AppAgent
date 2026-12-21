@@ -755,7 +755,7 @@
   "Caveat Warning": "注意事项警告",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "每次回答后让代理以最终状态（已完成、已创建 PR、完成但有注意事项或失败）结束聊天进度卡片，并以徽标形式显示在聊天卡片和标题栏胶囊上。纯对话式回答将跳过。",
   "Auto chat progress": "自动聊天进度",
-  "Display hook messages and responses in chat": "在聊天中显示钩子消息和响应",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "显示旧聊天中保存的钩子消息。新钩子在后台私下运行，不会添加消息。",
   "Show Hook Messages": "显示钩子消息",
   "Large Content Caching": "大内容缓存",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "大型结果会自动缓存，以便代理浏览而不会挤占对话。默认：4K token。",

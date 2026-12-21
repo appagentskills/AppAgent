@@ -19,7 +19,7 @@ async function loadMaxTokensModule() {
     var accessors = _cut(cfg, 'var DEFAULT_MAX_TOKENS', '// Persist new values');
     var save = _cut(cfg, 'async function saveGlobalMaxTokens', 'async function saveGlobalThinkingBudget');
     return new Function(regexes + accessors + save +
-        '\nreturn { get: getGlobalMaxTokens, def: getDefaultMaxTokensForModel, save: saveGlobalMaxTokens, isBinding: isThinkingBindingModel, hydrate: function(v) { globalMaxTokens = parseInt(v, 10) || DEFAULT_MAX_TOKENS; globalMaxTokensExplicit = true; } };'
+        '\nreturn { get: getGlobalMaxTokens, def: getDefaultMaxTokensForModel, save: saveGlobalMaxTokens, isBinding: isThinkingBindingModel, is56: isClaude56Plus, hydrate: function(v) { globalMaxTokens = parseInt(v, 10) || DEFAULT_MAX_TOKENS; globalMaxTokensExplicit = true; } };'
     )();
 }
 
@@ -65,7 +65,7 @@ async function captureRequest(model, budget, providerExtra) {
         getProviderById: function() { return Object.assign({ model: model, endpoint: 'https://example.test/v1', apiKey: 'k' }, providerExtra || {}); },
         lastRequestMetrics: {}, getSystemPromptWithContext: function() { return 'sys'; }, getEnabledTools: function() { return []; },
         getGlobalMaxTokens: mt.get, getGlobalThinkingBudget: function() { return budget; },
-        isAdaptiveOnlyClaude: function() { return true; }, isThinkingBindingModel: mt.isBinding,
+        isAdaptiveOnlyClaude: function() { return true; }, isThinkingBindingModel: mt.isBinding, isClaude56Plus: mt.is56,
         setLLMConnectionStatus: function() {}, updateModelDisplayWithProvider: function() {},
         Platform: { getReferer: function() { return 'r'; } }, console: { error: function() {}, warn: function() {}, log: function() {} },
         fetch: function(url, opts) {
@@ -83,7 +83,20 @@ async function captureRequest(model, budget, providerExtra) {
     return sent;
 }
 
+test('schema_enforcement_failed is relayed as an error, before the normal finish path', async function() {
+    var s = await loadFile('src/platform/extension/background.js');
+    var i = s.indexOf("if (stopReason === 'schema_enforcement_failed') {"), j = s.indexOf('} else if (stopReason) {', i);
+    assert.ok(i > 0 && j > i);
+    var out = [];
+    new Function('stopReason', 'sink', s.slice(i, j) + '}')('schema_enforcement_failed', function(e) { out.push(e); });
+    assert.strictEqual(out.length, 1);
+    assert.match(out[0].data, /"error":\{"message":.*schema_enforcement_failed/);
+}, { tags: ['unit'] });
 describe('fix 6: OpenRouter thinking-off switch vs thinking-bound models', function() {
+    test('budget 0 on Opus 5.6 / Sonnet 5.6 sends effort low', async function() {
+        assert.deepStrictEqual((await captureRequest('anthropic/claude-opus-5.6', 0)).reasoning, { effort: 'low' });
+        assert.deepStrictEqual((await captureRequest('claude-sonnet-5-6', 0)).reasoning, { effort: 'low' });
+    }, { tags: ['unit'] });
     test('budget 0 on Opus 5.5 / Fable 5.1: no reasoning.enabled:false', async function() {
         var o55 = await captureRequest('anthropic/claude-opus-5-5', 0);
         assert.ok(!o55.reasoning || o55.reasoning.enabled !== false, 'Opus 5.5 must not get enabled:false: ' + JSON.stringify(o55.reasoning));

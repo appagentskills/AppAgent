@@ -1365,12 +1365,15 @@ function onActionHistoryToggle(chatId, isOpen) {
 var LINEAGE_PRIOR_ACTION_UPDATES_MAX = 50;
 var _lineagePriorActionUpdatesCache = {};
 function _lineageMessagesSignature(msgs) {
-    var ph = 0;
-    for (var i = 0; i < msgs.length; i++) if (msgs[i] && msgs[i]._placeholder) ph++;
+    var ph = 0, pu = 0; // pu: hook updates attach in place, without a new row
+    for (var i = 0; i < msgs.length; i++) {
+        if (msgs[i] && msgs[i]._placeholder) ph++;
+        if (msgs[i] && msgs[i].progressUpdate) pu++;
+    }
     var last = msgs[msgs.length - 1] || {};
     var lastId = last.tool_call_id || last.timestamp || last.role || '';
     var lastCalls = Array.isArray(last.tool_calls) ? last.tool_calls.length : 0;
-    return msgs.length + ':' + lastId + ':' + lastCalls + ':' + ph;
+    return msgs.length + ':' + lastId + ':' + lastCalls + ':' + ph + ':' + pu;
 }
 function _lineagePriorActionUpdates(chat) {
     var out = [];
@@ -1571,6 +1574,13 @@ function getChatProgressStateFor(chatId, includeToolCallId) {
 // compute; a skeleton uses it only when len matches its stamped count.
 var _progressLatestByChat = {};
 var _progressFillTried = {};
+// A hook update changes the card without changing the message count, which is
+// what the derived caches are keyed on.
+function invalidateChatProgressCaches(chatId) {
+    delete _progressLatestByChat[chatId];
+    delete _progressFillTried[chatId];
+    delete _progressStateMemo[chatId];
+}
 // Message count that also works on an evicted skeleton (chatMessageCount,
 // core/130); identical to messages.length for hydrated chats.
 function _actChatMsgN(c) {
@@ -1650,8 +1660,8 @@ function collectAllActionUpdates(chat, includeToolCallId) {
 
     for (var i = 0; i < chat.messages.length; i++) {
         var m = chat.messages[i];
-        if (!m || !Array.isArray(m.tool_calls)) continue;
-        m.tool_calls.forEach(function(tc) {
+        if (!m) continue;
+        if (Array.isArray(m.tool_calls)) m.tool_calls.forEach(function(tc) {
             if (!tc || !tc.function || tc.function.name !== 'update_action_state') return;
             // Skip tool_calls that haven't executed yet. tc.id may be missing on
             // very old chats (pre-tool_call_id era) — fall back to legacy behavior
@@ -1671,6 +1681,15 @@ function collectAllActionUpdates(chat, includeToolCallId) {
                 status_message: args.status_message
             });
         });
+        // Private after-answer hook update (worker/020 _hkSaveProgressUpdate).
+        var pu = m.progressUpdate;
+        if (pu && typeof pu === 'object') {
+            out.push({
+                state: pu.state, icon: pu.icon, label: pu.label,
+                tasks: normalizeProgressTasks(pu.tasks),
+                output: pu.output, status_message: pu.status_message
+            });
+        }
     }
     return out;
 }

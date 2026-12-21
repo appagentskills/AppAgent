@@ -230,6 +230,8 @@ function _swCarryPrefixStamps(prev, incoming) {
     if (!prev || !incoming || prev === incoming || prev._deleted) return incoming;
     if (typeof prev.promptDate === 'string' && prev.promptDate
         && !(typeof incoming.promptDate === 'string' && incoming.promptDate)) incoming.promptDate = prev.promptDate;
+    // Thinking reset (core/030-config.js): a stale panel copy must not undo it.
+    if ((prev.reasoningEpoch || 0) > (incoming.reasoningEpoch || 0)) incoming.reasoningEpoch = prev.reasoningEpoch;
     var pm = prev.messages, im = incoming.messages;
     if (!Array.isArray(pm) || !Array.isArray(im) || pm === im) return incoming;
     var n = Math.min(pm.length, im.length);
@@ -1269,6 +1271,7 @@ function _handlePanelMessage(port, msg) {
                     pendingUIToolCalls: _dbgPending,
                     parkedToolCalls: _dbgParked,
                     connectedPorts: (typeof _swPanelPorts !== 'undefined') ? _swPanelPorts.size : null,
+                    privateHooks: self._swDevModeActive && typeof _privateHookStats !== 'undefined' ? Object.assign({}, _privateHookStats) : undefined,
                     resumeScanSettled: (typeof _swResumeScanSettled !== 'undefined') ? !!_swResumeScanSettled : null,
                     devMode: !!self._swDevModeActive,
                     sandboxes: _dbgSandboxes,

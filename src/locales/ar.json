@@ -755,7 +755,7 @@
   "Caveat Warning": "تحذير التحفظات",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "اطلب من الوكيل إنهاء بطاقة تقدم المحادثة بعد كل إجابة بحالة نهائية (مكتمل، أو تم فتح PR، أو مكتمل مع تحفظ، أو فشل)، تُعرض كشارة على بطاقات المحادثة وفي شارة الرأس. تُتخطى للإجابات الحوارية البحتة.",
   "Auto chat progress": "تقدم المحادثة التلقائي",
-  "Display hook messages and responses in chat": "عرض رسائل الخطافات واستجاباتها في المحادثة",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "عرض رسائل الخطافات المحفوظة في المحادثات القديمة. تعمل الخطافات الجديدة بشكل خاص ولا تضيف رسائل.",
   "Show Hook Messages": "إظهار رسائل الخطافات",
   "Large Content Caching": "التخزين المؤقت للمحتوى الكبير",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "تُخزَّن النتائج الكبيرة مؤقتًا تلقائيًا حتى يتمكن الوكيل من تصفحها دون إثقال المحادثة. الافتراضي: 4 آلاف رمز.",

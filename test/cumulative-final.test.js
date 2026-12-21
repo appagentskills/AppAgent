@@ -136,13 +136,14 @@ describe('C4 wake-run hook wording (worker/020-page-stubs.js)', function() {
         var runs = [];
         var M = await loadModules(['src/js/tools/020-tool-execution.js', 'src/js/worker/020-page-stubs.js'], { lenient: true, globals: {
             window: fakeWindow(), chrome: fakeChrome(), console: quiet, chats: G.chats, hooksEnabled: G.hooksEnabled,
-            _silentHookRunningByChat: {}, saveChatsToStorage: function() {}, runAgent: function(id) { runs.push(id); }
+            _silentHookRunningByChat: {}, saveChatsToStorage: function() {}, checkpointMessages: function(rows) { return rows; }, getEnabledTools: function() { return []; },
+            callLLMStreaming: function(rows) { runs.push(rows[rows.length - 1]); }
         }});
         if (M.hooksEnabled && M.hooksEnabled !== G.hooksEnabled) Object.assign(M.hooksEnabled, G.hooksEnabled);
         var store = (M.chats && typeof M.chats === 'object') ? M.chats : G.chats;
         store.c1 = { id: 'c1', title: 'T', messages: rows };
-        M.executeAfterResponseHooks('c1', anchor);
-        var last = rows[rows.length - 1];
+        await M.executeAfterResponseHooks('c1', anchor);
+        var last = runs[0];
         return { hook: (last && last.isHookMessage) ? last.content : null, runs: runs };
     }
     function base() {

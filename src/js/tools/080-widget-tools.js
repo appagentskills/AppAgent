@@ -1169,7 +1169,9 @@ async function executeGetSkill(args) {
     var action = args.action || 'get';
     
     if (!skillId) return { success: false, error: 'skill_id is required' };
-    var skill = skills[skillId];
+    if (typeof skillId !== 'string') return { success: false, error: 'Invalid skill ID' };
+    if (!Object.prototype.hasOwnProperty.call(skills, skillId) && typeof readAgentSkill === 'function') return readAgentSkill(args);
+    var skill = Object.prototype.hasOwnProperty.call(skills, skillId) && skills[skillId];
     if (!skill) return { success: false, error: 'Skill not found: ' + skillId };
     
     if (action === 'read_file') {

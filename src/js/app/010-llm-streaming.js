@@ -2,7 +2,7 @@ async function callLLMStreaming(chatMessages, onThinking, onContent, onToolCall,
     var apiMsgs = buildAPIMessages(chatMessages, chatId);
     // Register an AbortController so a user-typed message can interrupt the in-flight stream.
     var abortController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    if (chatId && abortController) currentStreamAbortControllers[chatId] = abortController;
+    if (chatId && abortController && !metrics?.privateHook) currentStreamAbortControllers[chatId] = abortController;
     try {
         // Thread chatId through so the system prompt builder can append the
         // sub-agent preamble when the chat is a sub-agent (see 100-cached-results.js).
@@ -11,7 +11,7 @@ async function callLLMStreaming(chatMessages, onThinking, onContent, onToolCall,
         // gets the global currentProvider exactly as before.
         return await callOpenRouterStreaming(resolveChatProviderName(chatId), apiMsgs, onThinking, onContent, onToolCall, onDone, onStreamStatus, abortController, chatId, metrics);
     } finally {
-        if (chatId && currentStreamAbortControllers[chatId] === abortController) {
+        if (chatId && !metrics?.privateHook && currentStreamAbortControllers[chatId] === abortController) {
             delete currentStreamAbortControllers[chatId];
         }
     }
@@ -98,8 +98,18 @@ function nativeChatProtocol(provider) {
     } catch (e) { return ''; }
 }
 
+// GPT-6.2+ on OpenAI's own Responses API: `instructions` sits outside the cached
+// prefix, so the system prompt goes first in `input`. Exact slugs, OpenAI hosts
+// only; other servers behind /v1/responses keep the plain shape.
+function _usesLeadingDeveloperPrompt(endpoint, model) {
+    try {
+        return /(^|\.)api\.openai\.com$/i.test(new URL(endpoint).hostname)
+            && /^(?:[A-Za-z0-9_.-]+\/)?gpt-6\.(?:2-(?:sol|astra)|3-astra)$/.test(String(model || '').trim());
+    } catch (e) { return false; }
+}
+
 // Translate a copy at the transport boundary; retain the original for token estimates.
-function nativeChatRequest(protocol, body) {
+function nativeChatRequest(protocol, body, endpoint) {
     var blocks = protocol === 'messages';
     var out = { model: body.model, stream: true };
     var history = [], system = [];
@@ -112,6 +122,9 @@ function nativeChatRequest(protocol, body) {
         if (!blocks) { spec.type = 'function'; spec.strict = false; }
         return spec;
     });
+    if (!blocks && body.tool_choice && body.tool_choice !== 'auto') {
+        out.tool_choice = body.tool_choice === 'required' ? 'required' : {type:'function', name:body.tool_choice.function.name};
+    }
     body.messages.forEach(function(m) {
         var parts = Array.isArray(m.content) ? m.content : [{ type: 'text', text: m.content || '' }];
         if (m.role === 'system' || m.role === 'developer') {
@@ -145,7 +158,11 @@ function nativeChatRequest(protocol, body) {
             else history.push({ type: 'function_call', call_id: tc.id, name: fn.name, arguments: args });
         });
     });
-    if (system.length) out[blocks ? 'system' : 'instructions'] = system.join('\n\n');
+    if (!blocks && _usesLeadingDeveloperPrompt(endpoint, body.model)) {
+        if (system.length) history.unshift({ role: 'developer', content: [{ type: 'input_text', text: system.join('\n\n') }] });
+        var effort = body.reasoning && body.reasoning.effort && String(body.reasoning.effort).toLowerCase();
+        if (effort) out.reasoning = { effort: /^(none|minimal)$/.test(effort) ? 'low' : effort };
+    } else if (system.length) out[blocks ? 'system' : 'instructions'] = system.join('\n\n');
     return out;
 }
 
@@ -373,7 +390,9 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
     var offSignalOk = !isThinkingBindingModel(modelLower)
         || (typeof isHaiku55Plus === 'function' && isHaiku55Plus(modelLower))
         || (routesToClaudeOAuth && typeof isSonnet55Plus === 'function' && isSonnet55Plus(modelLower));
-    if (thinkingOff && reasoningRequired) {
+    // Opus/Sonnet 5.6+ reject 'disabled' and 'between_tools' (core/030-config.js).
+    var alwaysThinks56 = typeof isClaude56Plus === 'function' && isClaude56Plus(modelLower);
+    if (thinkingOff && (reasoningRequired || alwaysThinks56)) {
         // No off switch on these models: send the lowest supported effort.
         requestBody.reasoning = { effort: 'low' };
     } else if (thinkingOff && offSignalOk) {
@@ -437,8 +456,17 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
 
     // Store request body in metrics for debugging
     var nativeProtocol = isHuggingFace ? '' : nativeChatProtocol(provider);
+    if (metrics?.privateHook && metrics.retryNames?.length === 1 && !isAnthropic && !provider.isClaudeOAuth && !isHuggingFace &&
+        (provider.isChatGPTOAuth || nativeProtocol === 'responses' ||
+         (/^https:\/\/(api\.openai\.com\/v1|openrouter\.ai\/api\/v1)\/chat\/completions\/?$/i.test(provider.endpoint) && /^(openai\/)?(gpt-[45]|o[34])/.test(modelLower)))) {
+        // Keep the entire schema prefix for every singleton retry.
+        var retryName = metrics.retryNames[0];
+        if (requestTools.some(function(t) { return t.function.name === retryName; })) {
+            requestBody.tool_choice = {type:'function', function:{name:retryName}};
+        }
+    }
     var nativeState = nativeProtocol ? { protocol: nativeProtocol, lines: [], calls: new Map(), usage: {} } : null;
-    var wireBody = nativeProtocol ? nativeChatRequest(nativeProtocol, requestBody) : requestBody;
+    var wireBody = nativeProtocol ? nativeChatRequest(nativeProtocol, requestBody, provider.endpoint) : requestBody;
     reqMetrics.requestBody = wireBody;
     // PREFIX-STABILITY diagnostics: cheap per-part fingerprint (pre
     // cache_control messages, so moving cache breakpoints are not a diff).
@@ -469,7 +497,7 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
     // when the chat sits waiting on sub-agents past the cache-TTL window.
     // Skipped for Hugging Face: no prompt cache to keep warm there, so a
     // heartbeat would just re-bill the full prompt every 4 minutes.
-    if (!nativeProtocol && !isHuggingFace) _stampCacheHeartbeat(chatId, requestBody, currentProvider);
+    if (!reqMetrics.privateHook && !nativeProtocol && !isHuggingFace) _stampCacheHeartbeat(chatId, requestBody, currentProvider);
 
     var reader;
     // Adaptive pool: set when this call already reported a non-ok outcome.
@@ -628,6 +656,7 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
         if (!res.ok) {
             setLLMConnectionStatus('disconnected');
             var errorText = await res.text();
+            var _prefixMismatch = isAnthropic && typeof isThinkingPrefixMismatch === 'function' && isThinkingPrefixMismatch(res.status, errorText);
             _poolHttp = _poolClassifyHttpOutcome(res.status, res.headers, errorText);
             var _poolPr = _poolHttp ? _poolReport(chatId, _poolHttp) : null;
             _poolReported = true;
@@ -662,11 +691,12 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
                 // the agent-loop throttle classifier can detect a 429/502/503/529
                 // even when the proxy body is an HTML page whose markup the
                 // message-regex can't match (see app/030-agent-loop.js).
-                if (e.message && !e.message.includes('JSON')) { e._httpStatus = res.status; throw e; }
+                if (e.message && !e.message.includes('JSON')) { e._httpStatus = res.status; if (_prefixMismatch) e.thinkingPrefixMismatch = true; throw e; }
                 // Cap the raw body — full text is already console.error'd above;
                 // a multi-KB provider payload must not flood downstream UIs.
                 var _apiErr = new Error('API request failed: ' + String(errorText).slice(0, 300) + _poolSuffix);
                 _apiErr._httpStatus = res.status;
+                if (_prefixMismatch) _apiErr.thinkingPrefixMismatch = true;
                 throw _apiErr;
             }
         }
@@ -694,6 +724,33 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
     var toolCalls = [];
     var refusalFinish = null; // finish_reason 'refusal'/'content_filter' seen in stream
     var toolCallBuffers = {};
+    var malformedToolCalls = false;
+    var hookMessages = reqMetrics.privateHook ? new Map() : null;
+    var anonymousHookId = 0;
+    function completeHookCall(tc) {
+        if (!tc.function.name.trim()) return false;
+        var args = tc.function.arguments;
+        if (typeof args === 'string') {
+            try { args = JSON.parse(args); } catch (_) { return false; }
+        }
+        return !!args && typeof args === 'object' && !Array.isArray(args);
+    }
+    function hookCallEntries(raw, streaming) {
+        if (!reqMetrics.privateHook || raw == null) return raw;
+        if (!Array.isArray(raw)) { malformedToolCalls = true; return null; }
+        var entries = raw.filter(function(tc) {
+            var fn = tc?.function;
+            // Delta fragments can carry only an id or partial arguments.
+            return tc && typeof tc === 'object' && !Array.isArray(tc) &&
+                (tc.index == null || (Number.isSafeInteger(tc.index) && tc.index >= 0)) &&
+                (fn == null ? streaming && !!tc.id : typeof fn === 'object' && !Array.isArray(fn) &&
+                    (fn.name == null || typeof fn.name === 'string') &&
+                    (!streaming || fn.arguments == null || typeof fn.arguments === 'string') &&
+                    (streaming ? fn.name != null || fn.arguments != null : !!fn.name));
+        });
+        if (entries.length !== raw.length) malformedToolCalls = true;
+        return entries.length ? entries : null;
+    }
     var reasoningDetails = []; // Preserve for API continuity
     var reasoningDetailsMap = {}; // Merge streaming fragments by index
     // Anthropic content-block order (Claude OAuth SSE only — background.js emits
@@ -788,6 +845,15 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
                     if (data.error && typeof data.error === 'object') {
                         if (data.error.code !== undefined) apiErr.code = data.error.code;
                         if (data.error.retryable !== undefined) apiErr.retryable = data.error.retryable;
+                    }
+                    // OpenRouter reports pre-token provider errors on an HTTP 200
+                    // too. Claude sign-in sends drop_block, so it is excluded.
+                    if (isAnthropic && !provider.isClaudeOAuth && typeof isThinkingPrefixMismatch === 'function'
+                        && isThinkingPrefixMismatch(data.error.code, JSON.stringify(data.error))) {
+                        apiErr.thinkingPrefixMismatch = true;
+                        // "Provider returned error" hides the cause in metadata.raw.
+                        var _rawErr = data.error.metadata && data.error.metadata.raw;
+                        if (_rawErr && !isThinkingPrefixMismatch(null, errMsg)) apiErr.message = typeof _rawErr === 'string' ? _rawErr : JSON.stringify(_rawErr);
                     }
                     // Marks a genuine in-stream API error (vs. a malformed-wire
                     // parse error) so callers/tests can tell them apart.
@@ -966,11 +1032,16 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
                         onContent(content);
                     }
 
-                    if (delta.tool_calls) {
-                        delta.tool_calls.forEach(function(tc) {
+                    var deltaCalls = hookCallEntries(delta.tool_calls, true);
+                    if (deltaCalls) {
+                        deltaCalls.forEach(function(tc) {
                             // Use index as key - this is the standard OpenAI streaming protocol
                             // ID is only sent on first chunk, subsequent chunks use index to correlate
                             var idx = tc.index;
+                            if (hookMessages && idx == null) {
+                                // Never infer identity from array position or a neighboring fragment.
+                                idx = typeof tc.id === 'string' && tc.id ? 'id:' + tc.id : 'anon:' + anonymousHookId++;
+                            }
                             if (!toolCallBuffers[idx]) {
                                 toolCallBuffers[idx] = {
                                     id: tc.id || '',
@@ -1029,11 +1100,23 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
                         onContent(content);
                     }
                     
-                    if (choice.message.tool_calls && choice.message.tool_calls.length > 0) {
+                    var messageCalls = hookCallEntries(choice.message.tool_calls, false);
+                    if (messageCalls && messageCalls.length > 0) {
+                        // Keep snapshots separate: subsequent deltas still append to their own buffers.
+                        if (hookMessages) messageCalls.forEach(function(tc) {
+                            if (!completeHookCall(tc)) { malformedToolCalls = true; return; }
+                            var key = typeof tc.id === 'string' && tc.id ? tc.id : tc;
+                            if (!hookMessages.has(key)) {
+                                // Worker dispatch parses JSON strings. Leave the provider snapshot intact.
+                                var fn = tc.function;
+                                hookMessages.set(key, typeof fn.arguments === 'string' ? tc :
+                                    { ...tc, function: { ...fn, arguments: JSON.stringify(fn.arguments) } });
+                            }
+                        });
                         // Only use choice.message.tool_calls if we haven't accumulated any from delta streaming
                         // Some models send incomplete tool_calls in choice.message that would overwrite good streamed data
                         if (toolCalls.length === 0) {
-                            toolCalls = choice.message.tool_calls;
+                            toolCalls = messageCalls;
                             onToolCall(toolCalls);
                         }
                     }
@@ -1106,6 +1189,28 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
     // No usage from the provider (e.g. LM Studio): estimate it ourselves.
     try { applyUsageEstimates(reqMetrics, requestBody, content, thinking, toolCalls); } catch (eEst) {}
 
+    if (hookMessages) {
+        var streamed = Object.values(toolCallBuffers);
+        if (!streamed.length) {
+            toolCalls = Array.from(hookMessages.values());
+        } else {
+            // Reserve IDs for completed streams before resolving any placeholders.
+            var completed = new Map();
+            streamed.forEach(function(tc) {
+                if (completeHookCall(tc)) completed.set(tc.id || tc, tc);
+                else malformedToolCalls = true;
+            });
+            toolCalls = [];
+            var emitted = new Set();
+            streamed.forEach(function(tc) {
+                var key = tc.id || tc;
+                var resolved = completed.get(key) || hookMessages.get(key);
+                if (!resolved || emitted.has(key)) return;
+                emitted.add(key);
+                toolCalls.push(resolved);
+            });
+        }
+    }
     // Adaptive pool: a completed call is a success-streak signal.
     if (!_poolReported) _poolReport(chatId, { kind: 'ok' });
     // IMPORTANT: Only pass back reasoning_details that came from the API
@@ -1114,6 +1219,7 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
         thinking: thinking,
         content: content,
         tool_calls: toolCalls.length > 0 ? toolCalls : null,
+        ...(malformedToolCalls && !toolCalls.length ? {malformedToolCalls:true} : {}),
         reasoning_details: reasoningDetails.length > 0 ? reasoningDetails : null,
         block_order: (blockOrder && blockOrder.length > 0) ? blockOrder : null
     });
@@ -1439,21 +1545,23 @@ function sendCacheHeartbeat(chatId) {
         var body = JSON.parse(entry.bodyJson);
         body.max_tokens = 1;
         body.stream = false;
-        // Thinking budgets require max_tokens > budget — a heartbeat with
-        // max_tokens:1 + reasoning would 400. Stripping `reasoning` does not
-        // change the cached prefix (system/messages/tools stay untouched);
-        // for the OAuth path it also stops transformToAnthropic from adding
-        // a `thinking` block.
-        delete body.reasoning;
         // usage accounting is pointless for a discarded 1-token response.
         delete body.usage;
-        // HF/OpenAI-compatible: stream_options is invalid with stream:false;
-        // reasoning_effort mirrors the stripped `reasoning`.
+        // HF/OpenAI-compatible: stream_options is invalid with stream:false.
         delete body.stream_options;
-        delete body.reasoning_effort;
 
         var provider = getProviderById(entry.provider);
         if (!provider || nativeChatProtocol(provider)) return false;
+        if (!provider.isChatGPTOAuth) {
+            // Thinking budgets require max_tokens > budget — a heartbeat with
+            // max_tokens:1 + reasoning would 400. Stripping `reasoning` does not
+            // change the cached prefix (system/messages/tools stay untouched);
+            // for Claude OAuth it also stops transformToAnthropic from adding
+            // a `thinking` block. ChatGPT keeps it: reasoning.effort is part of
+            // the cached prefix there, so the ping must match the real request.
+            delete body.reasoning;
+            delete body.reasoning_effort;
+        }
         // Hugging Face has no prompt cache to keep warm: never re-send (and
         // re-bill) the full prompt. Covers entries stamped before the
         // _stampCacheHeartbeat skip, or a provider whose endpoint changed.

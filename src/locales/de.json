@@ -755,7 +755,7 @@
   "Caveat Warning": "Vorbehaltswarnung",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Den Agent bitten, die Fortschrittskarte des Chats nach jeder Antwort mit einem Endstatus abzuschließen (abgeschlossen, PR geöffnet, mit Vorbehalt abgeschlossen oder fehlgeschlagen), angezeigt als Badge auf Chatkarten und in der Kopfzeilen-Pille. Wird bei rein konversationellen Antworten übersprungen.",
   "Auto chat progress": "Automatischer Chatfortschritt",
-  "Display hook messages and responses in chat": "Hook-Nachrichten und -Antworten im Chat anzeigen",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "In älteren Chats gespeicherte Hook-Nachrichten anzeigen. Neue Hooks laufen privat und fügen keine Nachrichten hinzu.",
   "Show Hook Messages": "Hook-Nachrichten anzeigen",
   "Large Content Caching": "Caching großer Inhalte",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Große Ergebnisse werden automatisch zwischengespeichert, damit der Agent sie durchsuchen kann, ohne die Unterhaltung zu überladen. Standard: 4K Tokens.",

@@ -301,7 +301,7 @@ function renderSettingsPage() {
                 '<input type="checkbox" ' + (hooksEnabled.autoProgress ? 'checked' : '') + ' onchange="toggleHook(\'autoProgress\')">' +
             '</div>' +
             '<div class="settings-page-row">' +
-                '<div><div class="settings-page-row-label">' + t('Show Hook Messages') + '</div><div class="settings-page-row-hint">' + t('Display hook messages and responses in chat') + '</div></div>' +
+                '<div><div class="settings-page-row-label">' + t('Show Hook Messages') + '</div><div class="settings-page-row-hint">' + t('Show hook messages saved in older chats. New hooks run privately and add no messages.') + '</div></div>' +
                 '<input type="checkbox" ' + (hooksEnabled.showHookMessages ? 'checked' : '') + ' onchange="toggleHook(\'showHookMessages\')">' +
             '</div>' +
         '</div>' +
@@ -3386,7 +3386,7 @@ async function confirmDeleteApiProvider(providerName) {
 async function deleteApiProviderAndRefresh(providerName, expected) {
     var wasCurrent = currentProvider === providerName;
     var replacement = wasCurrent
-        ? (apiProviders.length > 1 ? apiProviders.find(function(p) { return p.name !== providerName; }).name : 'Opus 5.5')
+        ? (apiProviders.length > 1 ? apiProviders.find(function(p) { return p.name !== providerName; }).name : 'Opus 5.6')
         : currentProvider;
     try {
         await deleteApiProvider(providerName, expected);

@@ -332,7 +332,10 @@ function expandSystemPromptPlaceholders(template, chatId) {
     expanded = expanded.replace(/\{\{DISABLED_TOOLS\}\}/g, disabledToolsText);
     
     // Replace {{SKILLS_SUMMARY}}
-    var skillsSummary = _sortSkillsSummary(getSkillsSummaryForPrompt());
+    var skillsSummary = getSkillsSummaryForPrompt();
+    var docs = typeof agentSkillSummary === 'function' && typeof skills === 'object' && skills && agentSkillSummary(skills);
+    if (docs) skillsSummary = (skillsSummary || '\n\nACTIVE SKILLS:\n') + docs;
+    skillsSummary = _sortSkillsSummary(skillsSummary);
     // Remove leading newlines since template already has newline before placeholder
     skillsSummary = skillsSummary.replace(/^\n+/, '');
     expanded = expanded.replace(/\{\{SKILLS_SUMMARY\}\}/g, skillsSummary);

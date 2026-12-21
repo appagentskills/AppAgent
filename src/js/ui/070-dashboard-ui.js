@@ -2170,6 +2170,7 @@ async function _loadChatsFromStorageImpl() {
         // the short deadline before we pull a single byte of chat data. withStore
         // (core/130-indexeddb.js) still reopens + retries ONCE on a dead
         // connection, now under the shortened per-call deadline.
+        var _loadT0 = Date.now();
         var allKeys = await withStore([chatStoreName], 'readonly', function(transaction) {
             var store = transaction.objectStore(chatStoreName);
             var req = store.getAllKeys();
@@ -2180,7 +2181,8 @@ async function _loadChatsFromStorageImpl() {
                 req.onerror = function() { reject(req.error || new Error('chats getAllKeys failed')); };
             });
         }, { deadlineMs: BOOT_CHATS_TX_DEADLINE_MS });
-        _chatsLoadCrumb('pre-chats', { n: allKeys.length });
+        var _keyMs = Date.now() - _loadT0;
+        _chatsLoadCrumb('pre-chats', { n: allKeys.length, keyMs: _keyMs });
 
         // Phase 2 — fetch records in bounded, disjoint key-range batches.
         // getAllKeys() returns keys in ascending order, so consecutive slices map
@@ -2193,11 +2195,11 @@ async function _loadChatsFromStorageImpl() {
         // inline base64 still riding in records (the legacy tail). Decides
         // whether boot slowness is data-size or transaction-queue starvation
         // (a keys-only Phase 1 timing out = starvation, records can't be big).
-        var _loadT0 = Date.now();
+
         var _acctB64 = 0, _acctTopB64 = 0, _acctTopId = null;
         // BOOT-OOM (F1): ids whose in-loop strip failed. They are never kept
         // hydrated: the post-swap pass flags them evicted before re-stripping.
-        var _bootStripFailed = {};
+        var _bootStripFailed = {}, _batchReadMs = 0, _batchProcessMs = 0;
         var _bootMsgWin = []; // MSG-EVICT: running newest-K window
         // At most 5 progress crumbs per load (every max(500, n/5) records).
         var _crumbEvery = Math.max(500, Math.ceil(allKeys.length / 5));
@@ -2205,6 +2207,7 @@ async function _loadChatsFromStorageImpl() {
         for (var _start = 0; _start < allKeys.length; _start += CHATS_LOAD_CHUNK_SIZE) {
             var batchKeys = allKeys.slice(_start, _start + CHATS_LOAD_CHUNK_SIZE);
             var range = IDBKeyRange.bound(batchKeys[0], batchKeys[batchKeys.length - 1]);
+            var _readStart = Date.now();
             var batch = await withStore([chatStoreName], 'readonly', (function(_range) {
                 return function(transaction) {
                     var store = transaction.objectStore(chatStoreName);
@@ -2215,6 +2218,8 @@ async function _loadChatsFromStorageImpl() {
                     });
                 };
             })(range), { deadlineMs: BOOT_CHATS_TX_DEADLINE_MS });
+            var _processStart = Date.now();
+            _batchReadMs += _processStart - _readStart;
             for (var _bi = 0; _bi < batch.length; _bi++) {
                 var chat = batch[_bi];
                 if (chat && chat.messages && chat.messages.length > 0) {
@@ -2246,6 +2251,7 @@ async function _loadChatsFromStorageImpl() {
                     }
                 }
             }
+            _batchProcessMs += Date.now() - _processStart;
             var _doneKeys = _start + batchKeys.length;
             if (_doneKeys >= _nextCrumbAt) {
                 _chatsLoadCrumb('chats-progress', { n: _doneKeys });
@@ -2273,10 +2279,11 @@ async function _loadChatsFromStorageImpl() {
             // recovery re-load instead of being regressed by an older disk row.
             adoptChatRow(c, { chatId: id, map: loaded });
         });
+        var _carryCandidates = chats;
         chats = loaded;
         // STORE-ACCT: inspectable state (pageChatLoadStats) instead of a log line.
         try {
-            window.pageChatLoadStats = { chats: Object.keys(loaded).length, ms: Date.now() - _loadT0,
+            window.pageChatLoadStats = { chats: Object.keys(loaded).length, ms: Date.now() - _loadT0, keyMs: _keyMs,
                 inlineB64Chars: _acctB64, largestId: _acctTopId, largestB64Chars: _acctTopB64 };
         } catch (e) { /* diagnostics only */ }
 
@@ -2348,13 +2355,15 @@ async function _loadChatsFromStorageImpl() {
                     // drops heavy message text (tool results, thinking,
                     // tool_calls args) of non-recent chats at boot; restored
                     // with the payloads by ensureChatPayloads on open.
-                    _bootStripLoadedChat(chats[_ids[_si]]);
+                    // Disk-only rows were already stripped in the batch. Retry
+                    // failures and any possible in-memory replacements only.
+                    if (_carryCandidates[_ids[_si]] || _bootStripFailed[_ids[_si]]) _bootStripLoadedChat(chats[_ids[_si]]);
                     // MSG-EVICT: only PROVEN disk-identical rows (stamped in
                     // the batch loop) — never an in-memory carry-over.
                     if (typeof CHAT_MESSAGE_EVICTION_ENABLED !== 'undefined' && CHAT_MESSAGE_EVICTION_ENABLED
                         && chatMessagesDurable(chats[_ids[_si]])) _evictChatSeedingFileSum(chats[_ids[_si]]);
                 }
-                _chatsLoadCrumb('post-strip', { n: _ids.length, kept: _keepIds.length });
+                _chatsLoadCrumb('post-strip', { n: _ids.length, kept: _keepIds.length, keyMs: _keyMs, readMs: _batchReadMs, processMs: _batchProcessMs, totalMs: Date.now() - _loadT0 });
                 if (typeof ensureChatPayloads === 'function') {
                     (function _hydrateRecent(recentIds) {
                         var _hi = 0;

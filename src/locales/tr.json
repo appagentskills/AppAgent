@@ -755,7 +755,7 @@
   "Caveat Warning": "Çekince Uyarısı",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Her yanıttan sonra ajandan sohbet ilerleme kartını bir son durumla (tamamlandı, PR açıldı, çekinceyle tamamlandı veya başarısız) sonlandırmasını iste; sohbet kartlarında ve başlıktaki durum etiketinde rozet olarak gösterilir. Yalnızca sohbet niteliğindeki yanıtlarda atlanır.",
   "Auto chat progress": "Otomatik sohbet ilerlemesi",
-  "Display hook messages and responses in chat": "Kanca mesajlarını ve yanıtlarını sohbette göster",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Eski sohbetlerde kayıtlı kanca mesajlarını göster. Yeni kancalar gizli çalışır ve mesaj eklemez.",
   "Show Hook Messages": "Kanca Mesajlarını Göster",
   "Large Content Caching": "Büyük İçerik Önbelleği",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Büyük sonuçlar otomatik olarak önbelleğe alınır, böylece Ajan konuşmayı boğmadan bunlara göz atabilir. Varsayılan: 4K token.",

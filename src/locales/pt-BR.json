@@ -755,7 +755,7 @@
   "Caveat Warning": "Aviso de ressalva",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Pedir ao agente que finalize o cartão de progresso do chat após cada resposta com um estado final (concluído, PR aberto, concluído com ressalva ou falhou), exibido como um selo nos cartões de chat e na pílula do cabeçalho. Ignorado em respostas puramente conversacionais.",
   "Auto chat progress": "Progresso automático do chat",
-  "Display hook messages and responses in chat": "Exibir mensagens e respostas de hooks no chat",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Exibir mensagens de hooks salvas em chats antigos. Os novos hooks são executados de forma privada e não adicionam mensagens.",
   "Show Hook Messages": "Mostrar mensagens de hooks",
   "Large Content Caching": "Cache de conteúdo grande",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Resultados grandes são armazenados em cache automaticamente para que o agente possa navegar por eles sem sobrecarregar a conversa. Padrão: 4 mil tokens.",

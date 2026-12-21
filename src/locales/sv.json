@@ -755,7 +755,7 @@
   "Caveat Warning": "Förbehållsvarning",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Be agenten att slutföra chattens förloppskort efter varje svar med ett slutläge (klar, PR öppnad, klar med förbehåll eller misslyckad), som visas som en bricka på chattkort och i rubrikfältets etikett. Hoppas över för rent konversationella svar.",
   "Auto chat progress": "Automatiskt chattförlopp",
-  "Display hook messages and responses in chat": "Visa hookmeddelanden och svar i chatten",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Visa hookmeddelanden som sparats i äldre chattar. Nya hookar körs privat och lägger inte till några meddelanden.",
   "Show Hook Messages": "Visa hookmeddelanden",
   "Large Content Caching": "Cachelagring av stort innehåll",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Stora resultat cachelagras automatiskt så att agenten kan bläddra i dem utan att överbelasta konversationen. Standard: 4K token.",

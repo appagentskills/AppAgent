@@ -755,7 +755,7 @@
   "Caveat Warning": "注意事項の警告",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "各回答の後に、チャットの進捗カードを最終状態 (完了、PR 作成済み、注意事項付きで完了、失敗) で確定するようエージェントに依頼し、チャットカードとヘッダーのピルにバッジとして表示します。純粋な会話の回答ではスキップされます。",
   "Auto chat progress": "チャット進捗の自動更新",
-  "Display hook messages and responses in chat": "フックのメッセージと応答をチャットに表示します",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "以前のチャットに保存されたフックのメッセージを表示します。新しいフックは非公開で実行され、メッセージを追加しません。",
   "Show Hook Messages": "フックのメッセージを表示",
   "Large Content Caching": "大きなコンテンツのキャッシュ",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "大きな結果は自動的にキャッシュされるため、エージェントは会話を圧迫せずに閲覧できます。既定: 4K トークン。",

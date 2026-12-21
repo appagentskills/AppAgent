@@ -58,17 +58,17 @@ async function _migrator() {
 var MSGS = [{ role: 'user', content: 'hi' }];
 var TOOLS = [{ type: 'function', function: { name: 't', description: '', parameters: { type: 'object', properties: {} } } }];
 
-describe('Sonnet 5.5: seeds, renames, migration, tiers', function() {
-    test('Sonnet 5 seeds replaced by Sonnet 5.5 (OpenRouter + OAuth); small tier defaults to Same', async function() {
+describe('Sonnet 5.6: seeds, renames, migration, tiers', function() {
+    test('Sonnet 5 seeds replaced by Sonnet 5.6 (OpenRouter + OAuth); small tier defaults to Same', async function() {
         var c = await _config();
         var by = {}; c.defaults.forEach(function(d) { by[d.name] = d; });
         assert.strictEqual(by['sonnet-5'], undefined);
         assert.strictEqual(by['Sonnet 5'], undefined);
-        assert.deepStrictEqual(by['sonnet-5.5'], { name: 'sonnet-5.5', model: 'anthropic/claude-sonnet-5.5', endpoint: OR, apiKey: '', effort: 'high' });
-        assert.deepStrictEqual(by['Sonnet 5.5'], { name: 'Sonnet 5.5', model: 'claude-sonnet-5-5', endpoint: EP, apiKey: 'oauth', effort: 'high', isClaudeOAuth: true });
+        assert.deepStrictEqual(by['sonnet-5.6'], { name: 'sonnet-5.6', model: 'anthropic/claude-sonnet-5.6', endpoint: OR, apiKey: '', effort: 'medium' });
+        assert.deepStrictEqual(by['Sonnet 5.6'], { name: 'Sonnet 5.6', model: 'claude-sonnet-5-6', endpoint: EP, apiKey: 'oauth', effort: 'medium', isClaudeOAuth: true });
         assert.strictEqual(c.tiers.small, '__same__');
-        ['sonnet-5', 'sonnet-4.5', 'sonnet-4.6'].forEach(function(k) { assert.strictEqual(c.renames[k], 'sonnet-5.5', k); });
-        ['Sonnet 5', 'Sonnet 5 OAuth', 'Sonnet 4.6 OAuth'].forEach(function(k) { assert.strictEqual(c.renames[k], 'Sonnet 5.5', k); });
+        ['sonnet-5', 'sonnet-4.5', 'sonnet-4.6'].forEach(function(k) { assert.strictEqual(c.renames[k], 'sonnet-5.6', k); });
+        ['Sonnet 5', 'Sonnet 5 OAuth', 'Sonnet 4.6 OAuth'].forEach(function(k) { assert.strictEqual(c.renames[k], 'Sonnet 5.6', k); });
     }, { tags: ['unit'] });
 
     test('loadApiProviders migration (real block): untouched Sonnet 5 seeds → 5.5, customized kept, idempotent', async function() {
@@ -86,10 +86,10 @@ describe('Sonnet 5.5: seeds, renames, migration, tiers', function() {
         var orr = { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpoint: OR, apiKey: 'sk-x', effort: 'high' };
         var r = run([Object.assign({}, oauth), Object.assign({}, orr)], 'Sonnet 5');
         var names = r.providers.map(function(p) { return p.name; }).sort();
-        assert.deepStrictEqual(names, ['Sonnet 5.5', 'sonnet-5.5']);
-        assert.strictEqual(r.providers.find(function(p) { return p.name === 'sonnet-5.5'; }).apiKey, 'sk-x', 'apiKey carried over');
-        assert.strictEqual(r.providers.find(function(p) { return p.name === 'Sonnet 5.5'; }).model, 'claude-sonnet-5-5');
-        assert.strictEqual(r.stored, 'Sonnet 5.5');
+        assert.deepStrictEqual(names, ['Sonnet 5.6', 'sonnet-5.6']);
+        assert.strictEqual(r.providers.find(function(p) { return p.name === 'sonnet-5.6'; }).apiKey, 'sk-x', 'apiKey carried over');
+        assert.strictEqual(r.providers.find(function(p) { return p.name === 'Sonnet 5.6'; }).model, 'claude-sonnet-5-6');
+        assert.strictEqual(r.stored, 'Sonnet 5.6');
         var again = run(r.providers.map(function(p) { return Object.assign({}, p); }), r.stored);
         assert.strictEqual(again.changed, false);
         var tuned = run([Object.assign({}, oauth, { effort: 'low' })], 'Sonnet 5');
@@ -116,10 +116,10 @@ describe('Sonnet 5.5: seeds, renames, migration, tiers', function() {
             var r = run([Object.assign({}, orShapes[k])], 'sonnet-5');
             assert.strictEqual(r.changed, true, k);
             assert.strictEqual(r.providers.length, 1, k);
-            assert.strictEqual(r.providers[0].name, 'sonnet-5.5', k);
-            assert.strictEqual(r.providers[0].model, 'anthropic/claude-sonnet-5.5', k);
+            assert.strictEqual(r.providers[0].name, 'sonnet-5.6', k);
+            assert.strictEqual(r.providers[0].model, 'anthropic/claude-sonnet-5.6', k);
             assert.strictEqual(r.providers[0].endpointId, undefined, k + ' no stale endpointId');
-            assert.strictEqual(r.stored, 'sonnet-5.5', k);
+            assert.strictEqual(r.stored, 'sonnet-5.6', k);
         });
         assert.strictEqual(run([Object.assign({}, orShapes.S2b)], null).providers[0].apiKey, 'sk-user', 'user key carried over');
         var tuned = run([Object.assign({}, orShapes.S3a, { maxTokens: 32000 })], 'sonnet-5');
@@ -130,23 +130,23 @@ describe('Sonnet 5.5: seeds, renames, migration, tiers', function() {
         [['O1', { maxTokens: 100000, context_length: 1000000 }], ['O2', { maxTokens: 100000 }], ['O3', {}]].forEach(function(s) {
             var r = run([Object.assign({}, o, s[1])], 'Sonnet 5');
             assert.strictEqual(r.changed, true, s[0]);
-            assert.deepStrictEqual(r.providers.map(function(p) { return p.name; }), ['Sonnet 5.5'], s[0]);
-            assert.strictEqual(r.providers[0].model, 'claude-sonnet-5-5', s[0]);
-            assert.strictEqual(r.stored, 'Sonnet 5.5', s[0]);
+            assert.deepStrictEqual(r.providers.map(function(p) { return p.name; }), ['Sonnet 5.6'], s[0]);
+            assert.strictEqual(r.providers[0].model, 'claude-sonnet-5-6', s[0]);
+            assert.strictEqual(r.stored, 'Sonnet 5.6', s[0]);
         });
         assert.strictEqual(run([Object.assign({}, o, { maxTokens: 50000 })], 'Sonnet 5').changed, false, 'tuned O2 kept');
     }, { tags: ['unit'] });
 
-    test('older chains land on 5.5: sonnet-4.5 / sonnet-4.6 → sonnet-5.5, Sonnet 4.6 OAuth → Sonnet 5.5', async function() {
+    test('older chains land on 5.5: sonnet-4.5 / sonnet-4.6 → sonnet-5.6, Sonnet 4.6 OAuth → Sonnet 5.6', async function() {
         var run = await _migrator();
         var r45 = run([{ name: 'sonnet-4.5', apiKey: 'k', model: 'anthropic/claude-sonnet-4.5', endpoint: OR, context_length: 200000, maxTokens: 64000, thinkingBudget: 40000 }], 'sonnet-4.5');
-        assert.strictEqual(r45.providers[0].name, 'sonnet-5.5'); assert.strictEqual(r45.providers[0].model, 'anthropic/claude-sonnet-5.5');
-        assert.strictEqual(r45.providers[0].apiKey, 'k'); assert.strictEqual(r45.stored, 'sonnet-5.5');
+        assert.strictEqual(r45.providers[0].name, 'sonnet-5.6'); assert.strictEqual(r45.providers[0].model, 'anthropic/claude-sonnet-5.6');
+        assert.strictEqual(r45.providers[0].apiKey, 'k'); assert.strictEqual(r45.stored, 'sonnet-5.6');
         var r46 = run([{ name: 'sonnet-4.6', apiKey: '', model: 'anthropic/claude-sonnet-4.6', endpoint: OR, context_length: 200000, maxTokens: 64000, effort: 'high' }], 'sonnet-4.6');
-        assert.strictEqual(r46.providers[0].name, 'sonnet-5.5'); assert.strictEqual(r46.stored, 'sonnet-5.5');
+        assert.strictEqual(r46.providers[0].name, 'sonnet-5.6'); assert.strictEqual(r46.stored, 'sonnet-5.6');
         var o46 = run([{ name: 'Sonnet 4.6 OAuth', model: 'claude-sonnet-4-6', endpoint: EP, apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'high', isClaudeOAuth: true }], 'Sonnet 4.6 OAuth');
-        assert.strictEqual(o46.providers[0].name, 'Sonnet 5.5'); assert.strictEqual(o46.providers[0].model, 'claude-sonnet-5-5');
-        assert.strictEqual(o46.stored, 'Sonnet 5.5');
+        assert.strictEqual(o46.providers[0].name, 'Sonnet 5.6'); assert.strictEqual(o46.providers[0].model, 'claude-sonnet-5-6');
+        assert.strictEqual(o46.stored, 'Sonnet 5.6');
     }, { tags: ['unit'] });
 });
 

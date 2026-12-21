@@ -1269,6 +1269,8 @@ function sweepColdChatPayloads(keepHydrated, evictBodies, bodyGuard) {
             if (typeof _subChatOpQueue !== 'undefined' && _subChatOpQueue
                 && _subChatOpQueue[ids[i]]) continue;
             // Temporary chats never persist — stripping would lose payloads.
+            // Worker-only: both copy-on-evict paths replace the dispatch target.
+            if (typeof _privateHookPins !== 'undefined' && _privateHookPins.has(c)) continue;
             if (c.isTemporary) continue;
             // MEMFIX-BODY dirty guard: a chat mutated while evicted is waiting
             // for the _rescueDirtyEvictedChat save — never strip MORE from it.
@@ -2760,7 +2762,7 @@ var OPUS5_DEFAULT_REPOINT_KEY = 'appagent_opus5_default_repointed';
 var OPUS5_DEFAULT_REPOINT_KEY_V2 = 'appagent_opus5_default_repointed_v2';
 // Repoint TARGET: was 'Opus 5' (July 2026); 'Opus 5' and 'Opus-4-8' were both
 // retired in Sept 2026 and fold into 'Opus 5.5' (the new config default).
-var OPUS5_REPOINT_TARGET = 'Opus 5.5';
+var OPUS5_REPOINT_TARGET = 'Opus 5.6';
 
 // One-shot 'Opus-4-8' → 'Opus 5' DEFAULT repoint (July 2026): the config default
 // moved to the new 'Opus 5' entry. This is NOT a rename — BOTH providers exist
@@ -2840,6 +2842,9 @@ function applyOpus5DefaultRepoint() {
 // alone. Run ONCE (EFFORT_MEDIUM_RETUNE_KEY) so a user who later picks
 // xhigh/high again on an otherwise-default entry is never reverted.
 var EFFORT_MEDIUM_RETUNE_KEY = 'effortMediumRetune202611';
+// Dec 2026: the Opus/Sonnet 5.5 → 5.6 seed rows (once: true) run a single time,
+// so a user who re-adds 5.5 (e.g. no 30-day data retention) keeps it.
+var CLAUDE_56_SEEDS_KEY = 'claude56SeedMigration202612';
 var EFFORT_MEDIUM_RETUNE_SEEDS = [
     { name: 'Opus 5.5', model: 'claude-opus-5-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'xhigh', isClaudeOAuth: true },
     { name: 'Fable 5.2', model: 'claude-fable-5-2', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'high', isClaudeOAuth: true }
@@ -2971,6 +2976,7 @@ async function loadApiProviders() {
                     // Fresh seeds already carry the new efforts — mark the
                     // one-shot retune done so it never touches later choices.
                     try { await setSetting(EFFORT_MEDIUM_RETUNE_KEY, true); } catch (eRt) {}
+                    try { await setSetting(CLAUDE_56_SEEDS_KEY, true); } catch (e56f) {}
                 } else {
                     apiProviders = loaded;
                     // Persist the v16 compatibility repair before any later default
@@ -2995,6 +3001,18 @@ async function loadApiProviders() {
                     // (core/030-config.js) — the page-side fallback in
                     // loadProviderFromStorage relies on it when the SW runs this
                     // migration first and the appStorage rewrite below cannot fire.
+                    // One-shot Nov 2026 effort retune (see retuneSeedEffortToMedium).
+                    // Runs BEFORE the seed migration: an old 'Opus 5.5' xhigh seed
+                    // becomes the medium shape the 5.6 row matches, while xhigh
+                    // picked after the retune counts as customized and stays.
+                    try {
+                        if (!(await getSetting(EFFORT_MEDIUM_RETUNE_KEY, false))) {
+                            if (retuneSeedEffortToMedium(apiProviders)) await saveAllApiProviders();
+                            await setSetting(EFFORT_MEDIUM_RETUNE_KEY, true);
+                        }
+                    } catch (eRetune) { console.warn('Effort retune migration failed:', eRetune); }
+                    var claude56SeedsDone = false;
+                    try { claude56SeedsDone = !!(await getSetting(CLAUDE_56_SEEDS_KEY, false)); } catch (e56) {}
                     var migratedDefaults = false;
                     [
                         // Deletions — defaults removed in the July 2026 alignment
@@ -3008,8 +3026,8 @@ async function loadApiProviders() {
                         // (sonnet-4.5 / sonnet-4.6 chain-collapse straight to
                         // sonnet-5.5: the sonnet-4.6 and sonnet-5 targets no longer
                         // exist in the defaults)
-                        { to: 'sonnet-5.5', from: { name: 'sonnet-4.5', apiKey: '', model: 'anthropic/claude-sonnet-4.5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 200000, maxTokens: 64000, thinkingBudget: 40000 } },
-                        { to: 'sonnet-5.5', from: { name: 'sonnet-4.6', apiKey: '', model: 'anthropic/claude-sonnet-4.6', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 200000, maxTokens: 64000, effort: 'high' } },
+                        { to: 'sonnet-5.6', from: { name: 'sonnet-4.5', apiKey: '', model: 'anthropic/claude-sonnet-4.5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 200000, maxTokens: 64000, thinkingBudget: 40000 } },
+                        { to: 'sonnet-5.6', from: { name: 'sonnet-4.6', apiKey: '', model: 'anthropic/claude-sonnet-4.6', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 200000, maxTokens: 64000, effort: 'high' } },
                         { to: 'GLM 5.3', from: { name: 'Kimi K2.5', apiKey: '', model: 'moonshotai/kimi-k2.5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 262000, maxTokens: 64000, thinkingBudget: 40000, provider: 'moonshotai' } },
                         { to: 'gpt-6.2-sol', from: { name: 'gpt-5.2', apiKey: '', model: 'openai/gpt-5.2', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 400000, maxTokens: 128000, effort: 'low' } },
                         { to: 'gpt-6.2-sol', from: { name: 'gpt-5.5', apiKey: '', model: 'openai/gpt-5.5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', effort: 'low' } },
@@ -3018,15 +3036,15 @@ async function loadApiProviders() {
                         // Sept 30 2026: GPT-6.1 Sol supersedes the gpt-6-sol OpenRouter default
                         { to: 'gpt-6.2-sol', from: { name: 'gpt-6-sol', model: 'openai/gpt-6-sol', endpoint: 'https://openrouter.ai/api/v1/chat/completions', apiKey: '', effort: 'low' } },
                         { to: 'Gemini 4 Neon', from: { name: 'Gemini 3 Flash Preview', apiKey: '', model: 'google/gemini-3-flash-preview', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 1000000, maxTokens: 64000, thinkingBudget: 50000 } },
-                        { to: 'Sonnet 5.5', from: { name: 'Sonnet 4.6 OAuth', model: 'claude-sonnet-4-6', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'high', isClaudeOAuth: true } },
+                        { to: 'Sonnet 5.6', from: { name: 'Sonnet 4.6 OAuth', model: 'claude-sonnet-4-6', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'high', isClaudeOAuth: true } },
                         // OAuth-suffix drop — same providers, friendlier names.
                         // Two Opus snapshots: effort was 'high' before the xhigh
                         // retune below, 'xhigh' after — match both vintages.
                         // (targets chain-collapsed to 'Opus 5.5': the 'Opus-4-8'
                         // default was itself retired in Sept 2026)
-                        { to: 'Opus 5.5', from: { name: 'Opus-4-8 OAuth', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'xhigh', isClaudeOAuth: true } },
-                        { to: 'Opus 5.5', from: { name: 'Opus-4-8 OAuth', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'high', isClaudeOAuth: true } },
-                        { to: 'Sonnet 5.5', from: { name: 'Sonnet 5 OAuth', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 1000000, effort: 'high', isClaudeOAuth: true } },
+                        { to: 'Opus 5.6', from: { name: 'Opus-4-8 OAuth', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'xhigh', isClaudeOAuth: true } },
+                        { to: 'Opus 5.6', from: { name: 'Opus-4-8 OAuth', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'high', isClaudeOAuth: true } },
+                        { to: 'Sonnet 5.6', from: { name: 'Sonnet 5 OAuth', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 1000000, effort: 'high', isClaudeOAuth: true } },
                         // ChatGPT-subscription seeds shipped with ASSUMED slugs
                         // (gpt-5.1-codex / gpt-5.1) that the Codex backend does
                         // not serve to ChatGPT accounts — retarget onto the
@@ -3053,9 +3071,9 @@ async function loadApiProviders() {
                         // to 'Fable 5.2': the Fable 5.1 seed retired Nov 2026).
                         // Opus-4-8 matches both seed vintages (with / without the
                         // pre-global maxTokens + context_length fields).
-                        { to: 'Opus 5.5', from: { name: 'Opus 5', model: 'claude-opus-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'xhigh', isClaudeOAuth: true } },
-                        { to: 'Opus 5.5', from: { name: 'Opus-4-8', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'xhigh', isClaudeOAuth: true } },
-                        { to: 'Opus 5.5', from: { name: 'Opus-4-8', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'xhigh', isClaudeOAuth: true } },
+                        { to: 'Opus 5.6', from: { name: 'Opus 5', model: 'claude-opus-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'xhigh', isClaudeOAuth: true } },
+                        { to: 'Opus 5.6', from: { name: 'Opus-4-8', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'xhigh', isClaudeOAuth: true } },
+                        { to: 'Opus 5.6', from: { name: 'Opus-4-8', model: 'claude-opus-4-8', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 200000, effort: 'xhigh', isClaudeOAuth: true } },
                         { to: 'Fable 5.2', from: { name: 'Fable 5', model: 'claude-fable-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'high', isClaudeOAuth: true } },
                         // Nov 2026: Fable 5.2 (claude-fable-5-2) supersedes the
                         // Fable 5.1 seed (one seed shape, 030-config.js history).
@@ -3068,11 +3086,11 @@ async function loadApiProviders() {
                         //   endpointId:'openrouter' and are expanded below.
                         //   Sonnet 5 O3 (8aaa494→now), O1 (36464e9/a60322e:
                         //   +maxTokens +context_length), O2 (759b9a3: +maxTokens).
-                        { to: 'sonnet-5.5', from: { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', apiKey: '', effort: 'high' } },
-                        { to: 'sonnet-5.5', from: { name: 'sonnet-5', apiKey: '', model: 'anthropic/claude-sonnet-5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 1000000, maxTokens: 64000, effort: 'high' } },
-                        { to: 'Sonnet 5.5', from: { name: 'Sonnet 5', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'high', isClaudeOAuth: true } },
-                        { to: 'Sonnet 5.5', from: { name: 'Sonnet 5', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 1000000, effort: 'high', isClaudeOAuth: true } },
-                        { to: 'Sonnet 5.5', from: { name: 'Sonnet 5', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, effort: 'high', isClaudeOAuth: true } },
+                        { to: 'sonnet-5.6', from: { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', apiKey: '', effort: 'high' } },
+                        { to: 'sonnet-5.6', from: { name: 'sonnet-5', apiKey: '', model: 'anthropic/claude-sonnet-5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 1000000, maxTokens: 64000, effort: 'high' } },
+                        { to: 'Sonnet 5.6', from: { name: 'Sonnet 5', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'high', isClaudeOAuth: true } },
+                        { to: 'Sonnet 5.6', from: { name: 'Sonnet 5', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, context_length: 1000000, effort: 'high', isClaudeOAuth: true } },
+                        { to: 'Sonnet 5.6', from: { name: 'Sonnet 5', model: 'claude-sonnet-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', maxTokens: 100000, effort: 'high', isClaudeOAuth: true } },
                         // Oct 7 2026: GLM 5.3 / Gemini 3.8 Flash supersede the GLM
                         // 5.2 / Gemini 3.5 Flash OpenRouter defaults. Inline-endpoint
                         // seed shapes G1/F1 (206dddf) and G5/F5 (adb32f3→now); the
@@ -3081,6 +3099,10 @@ async function loadApiProviders() {
                         { to: 'GLM 5.3', from: { name: 'GLM 5.2', apiKey: '', model: 'z-ai/glm-5.2', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 1048576, maxTokens: 64000, thinkingBudget: 40000, provider: 'z-ai' } },
                         { to: 'Gemini 4 Neon', from: { name: 'Gemini 3.5 Flash', model: 'google/gemini-3.5-flash', endpoint: 'https://openrouter.ai/api/v1/chat/completions', apiKey: '' } },
                         { to: 'Gemini 4 Neon', from: { name: 'Gemini 3.5 Flash', apiKey: '', model: 'google/gemini-3.5-flash', endpoint: 'https://openrouter.ai/api/v1/chat/completions', context_length: 1048576, maxTokens: 64000, thinkingBudget: 50000 } },
+                        // Dec 2026: Opus 5.6 / Sonnet 5.6 supersede the 5.5 seeds
+                        { to: 'Opus 5.6', once: true, from: { name: 'Opus 5.5', model: 'claude-opus-5-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'medium', isClaudeOAuth: true } },
+                        { to: 'Sonnet 5.6', once: true, from: { name: 'Sonnet 5.5', model: 'claude-sonnet-5-5', endpoint: 'https://api.anthropic.com/v1/messages', apiKey: 'oauth', effort: 'high', isClaudeOAuth: true } },
+                        { to: 'sonnet-5.6', once: true, from: { name: 'sonnet-5.5', model: 'anthropic/claude-sonnet-5.5', endpoint: 'https://openrouter.ai/api/v1/chat/completions', apiKey: '', effort: 'high' } },
                         // Nov 26 2026: Gemini 4 Neon / GPT-6.2 Sol supersede the
                         // Gemini 3.8 Flash / gpt-6.1-sol OpenRouter defaults (one
                         // inline seed shape each, 030-config.js history). The
@@ -3104,9 +3126,9 @@ async function loadApiProviders() {
                         // Same three vintages for GLM 5.2 (G2–G4) and Gemini 3.5
                         // Flash (F2–F4), which shipped in the same commits.
                         return [
-                            ['sonnet-5.5', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpointId: 'openrouter', context_length: 1000000, maxTokens: 64000, effort: 'high' }],
-                            ['sonnet-5.5', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpointId: 'openrouter', maxTokens: 64000, effort: 'high' }],
-                            ['sonnet-5.5', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpointId: 'openrouter', effort: 'high' }],
+                            ['sonnet-5.6', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpointId: 'openrouter', context_length: 1000000, maxTokens: 64000, effort: 'high' }],
+                            ['sonnet-5.6', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpointId: 'openrouter', maxTokens: 64000, effort: 'high' }],
+                            ['sonnet-5.6', { name: 'sonnet-5', model: 'anthropic/claude-sonnet-5', endpointId: 'openrouter', effort: 'high' }],
                             ['GLM 5.3', { name: 'GLM 5.2', model: 'z-ai/glm-5.2', endpointId: 'openrouter', context_length: 1048576, maxTokens: 64000, thinkingBudget: 40000, provider: 'z-ai' }],
                             ['GLM 5.3', { name: 'GLM 5.2', model: 'z-ai/glm-5.2', endpointId: 'openrouter', maxTokens: 64000, thinkingBudget: 40000, provider: 'z-ai' }],
                             ['GLM 5.3', { name: 'GLM 5.2', model: 'z-ai/glm-5.2', endpointId: 'openrouter', provider: 'z-ai' }],
@@ -3128,6 +3150,7 @@ async function loadApiProviders() {
                             }));
                         }, []);
                     })()).forEach(function(mig) {
+                        if (mig.once && typeof claude56SeedsDone !== 'undefined' && claude56SeedsDone) return;
                         var idx = -1;
                         for (var i = 0; i < apiProviders.length; i++) {
                             if (apiProviders[i].name === mig.from.name) { idx = i; break; }
@@ -3148,10 +3171,10 @@ async function loadApiProviders() {
                             // Removed default — drop the untouched copy and repoint
                             // any persisted selection at the config default.
                             apiProviders.splice(idx, 1);
-                            if (currentProvider === mig.from.name) currentProvider = 'Opus 5.5';
+                            if (currentProvider === mig.from.name) currentProvider = 'Opus 5.6';
                             if (typeof appStorage !== 'undefined'
                                 && appStorage.getItem('appagent_provider') === mig.from.name) {
-                                try { appStorage.setItem('appagent_provider', 'Opus 5.5'); } catch (e) {}
+                                try { appStorage.setItem('appagent_provider', 'Opus 5.6'); } catch (e) {}
                             }
                             migratedDefaults = true;
                             return;
@@ -3192,6 +3215,7 @@ async function loadApiProviders() {
                         }
                     });
                     if (migratedDefaults) await saveAllApiProviders();
+                    if (!claude56SeedsDone) { try { await setSetting(CLAUDE_56_SEEDS_KEY, true); } catch (e56s) {} }
                     // Merge any new default providers not yet in IndexedDB
                     var added = false;
                     DEFAULT_API_PROVIDERS.forEach(function(def) {
@@ -3212,13 +3236,6 @@ async function loadApiProviders() {
                         }
                     });
                     if (migrated) await saveAllApiProviders();
-                    // One-shot Nov 2026 effort retune (see retuneSeedEffortToMedium).
-                    try {
-                        if (!(await getSetting(EFFORT_MEDIUM_RETUNE_KEY, false))) {
-                            if (retuneSeedEffortToMedium(apiProviders)) await saveAllApiProviders();
-                            await setSetting(EFFORT_MEDIUM_RETUNE_KEY, true);
-                        }
-                    } catch (eRetune) { console.warn('Effort retune migration failed:', eRetune); }
                 }
                 // Hoisted OUT of the else above so it runs on BOTH branches (see
                 // the function's header for why the fresh-install branch is safe).
@@ -4810,5 +4827,13 @@ function _mergeChatRowForPut(rec, stored) {
         if (handled[k] || k.charAt(0) === '_') return;
         if (out[k] === undefined) claim()[k] = stored[k];
     });
+    // Thinking reset (resetChatReasoning, core/030-config.js): the newest reset
+    // wins, and a stale realm's rows never write removed thinking back.
+    var epoch = Math.max(rec.reasoningEpoch || 0, stored.reasoningEpoch || 0);
+    if (epoch) {
+        if (out.reasoningEpoch !== epoch) claim().reasoningEpoch = epoch;
+        var kept = typeof dropStaleReasoningRows === 'function' ? dropStaleReasoningRows(out.messages, epoch) : null;
+        if (kept) claim().messages = kept;
+    }
     return out;
 }

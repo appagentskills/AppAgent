@@ -414,7 +414,11 @@ function buildAPIMessages(chatMessages, chatId) {
             // it was never a completed turn, and a thinking-only assistant
             // message (especially as the LAST message) is not a valid request
             // shape; the empty-message filter below then drops the row.
-            if (m.reasoning_details && m.reasoning_details.length > 0 && (msg.content || msg.tool_calls)) {
+            // After a thinking reset (resetChatReasoning, core/030-config.js) only
+            // rows produced since then replay their thinking.
+            var _rdEpoch = (chatId && typeof chats !== 'undefined' && chats && chats[chatId]) ? chats[chatId].reasoningEpoch : 0;
+            if (m.reasoning_details && m.reasoning_details.length > 0 && (msg.content || msg.tool_calls)
+                && (!_rdEpoch || m.reasoning_epoch === _rdEpoch)) {
                 msg.reasoning_details = m.reasoning_details;
             }
             // Anthropic content-block order captured at stream time (see

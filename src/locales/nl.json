@@ -755,7 +755,7 @@
   "Caveat Warning": "Waarschuwing voor kanttekeningen",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Vraag de agent om na elk antwoord de voortgangskaart van de chat af te ronden met een eindstatus (voltooid, PR geopend, voltooid met kanttekening of mislukt), getoond als badge op chatkaarten en de koptekstpil. Overgeslagen bij puur conversationele antwoorden.",
   "Auto chat progress": "Automatische chatvoortgang",
-  "Display hook messages and responses in chat": "Hookberichten en -reacties in de chat tonen",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Hookberichten tonen die in oudere chats zijn opgeslagen. Nieuwe hooks worden privé uitgevoerd en voegen geen berichten toe.",
   "Show Hook Messages": "Hookberichten tonen",
   "Large Content Caching": "Caching van grote inhoud",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Grote resultaten worden automatisch in de cache opgeslagen, zodat de agent ze kan doorbladeren zonder het gesprek te overspoelen. Standaard: 4K tokens.",

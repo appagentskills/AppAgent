@@ -750,7 +750,7 @@
   "Caveat Warning": "אזהרת הסתייגות",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "בקשה מהסוכן לסגור את כרטיס ההתקדמות של הצ'אט לאחר כל תשובה במצב סופי (הושלם, נפתח PR, הושלם עם הסתייגות או נכשל), המוצג כתג בכרטיסי הצ'אט ובגלולת הכותרת. מדולג בתשובות שיחתיות בלבד.",
   "Auto chat progress": "התקדמות צ'אט אוטומטית",
-  "Display hook messages and responses in chat": "הצגת הודעות ותגובות של ווים בצ'אט",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "הצגת הודעות ווים שנשמרו בצ'אטים ישנים. ווים חדשים פועלים באופן פרטי ואינם מוסיפים הודעות.",
   "Show Hook Messages": "הצגת הודעות ווים",
   "Large Content Caching": "שמירת תוכן גדול במטמון",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "תוצאות גדולות נשמרות אוטומטית במטמון כדי שהסוכן יוכל לעיין בהן בלי להעמיס על השיחה. ברירת מחדל: 4K טוקנים.",

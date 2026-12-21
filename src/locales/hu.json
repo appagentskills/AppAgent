@@ -755,7 +755,7 @@
   "Caveat Warning": "Fenntartás-figyelmeztetés",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Az ügynök minden válasz után egy végállapottal (befejezve, PR megnyitva, fenntartással befejezve vagy sikertelen) lezárja a csevegés folyamatkártyáját, amely jelvényként jelenik meg a csevegéskártyákon és a fejléc címkéjén. Tisztán beszélgetős válaszoknál kimarad.",
   "Auto chat progress": "Automatikus csevegési folyamat",
-  "Display hook messages and responses in chat": "Hook-üzenetek és -válaszok megjelenítése a csevegésben",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "A régebbi csevegésekben mentett hook-üzenetek megjelenítése. Az új hookok privát módon futnak, és nem adnak hozzá üzeneteket.",
   "Show Hook Messages": "Hook-üzenetek megjelenítése",
   "Large Content Caching": "Nagy tartalmak gyorsítótárazása",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "A nagy eredmények automatikusan gyorsítótárba kerülnek, így az ügynök a beszélgetés túlterhelése nélkül böngészheti őket. Alapértelmezés: 4K token.",

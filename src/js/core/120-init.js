@@ -581,6 +581,19 @@ async function init() {
         try { if (typeof renderAllActionPlacements === 'function') renderAllActionPlacements(); } catch (e) {}
         try { if (typeof renderJobsBadge === 'function') renderJobsBadge(); } catch (e) {}
     });
+    var phaseStart = Date.now(), phaseTimes = {};
+    window.pageBootPhaseMs = phaseTimes;
+    function bootPhase(name) {
+        var now = Date.now();
+        phaseTimes[name] = now - phaseStart;
+        phaseStart = now;
+    }
+    // Independent readonly store; join before activation. Provider migration stays ordered.
+    var skillsStart = Date.now();
+    var skillsReady = loadSkillsFromStorage().then(function() {
+        phaseTimes.skillsReadMs = Date.now() - skillsStart;
+    });
+    skillsReady.catch(function() {}); // rejection observed at join below
     await Promise.race([
         _bootHydration,
         new Promise(function(resolve) {
@@ -614,60 +627,108 @@ async function init() {
     // #6b action watchdog boot scan (tools/120-actions.js): same delay; the
     // function itself re-arms once (+9 s) until the SW resume scan settled.
     try { setTimeout(function() { try { if (typeof reconcileNeverStartedActions === 'function') reconcileNeverStartedActions(); } catch (e) {} }, 4000); } catch (e) {}
-    await loadApiProviders();
-    await loadProviderFromStorage();
-    // Sweep M4: hello sent '' before this point; now hand the SW the user's
-    // stored selection (null chatId = pure adopt, no run is aborted).
-    try {
-        if (typeof _panelProviderLoaded !== 'undefined') _panelProviderLoaded = true;
-        if (typeof pushProviderChangeToOffscreen === 'function' && typeof currentProvider !== 'undefined') pushProviderChangeToOffscreen(currentProvider);
-    } catch (e) {}
-    await loadToolPermissions();
-    await loadCacheTokenLimit();
-    await loadAssumedContextTokens();
-    await loadCustomSystemPrompt();
-    await loadHooksSettings();
-    await loadSkillsFromStorage();
-    await loadActiveSkills();
-    await importEmbeddedSkills();
-    // The SW boots before this import and loaded its own skillTools from the
-    // pre-import activeSkills setting — push a refresh so brand-new embedded
-    // skills' tools are recognised there too (isSkillTool / roster gate).
-    if (typeof pushSkillToolsRefreshToOffscreen === 'function') pushSkillToolsRefreshToOffscreen();
-    // Re-evaluate the reload-button gate now that skill tools are loaded. The gate
-    // call at the top of init() runs before skills load, so isSkillTool('extension_build')
-    // is false there and the button stays hidden. (Regression from the gating PR.)
-    if (typeof updateReloadBtnVisibility === 'function') updateReloadBtnVisibility();
-    await loadDashboardWidgets();
-    await WidgetStore.init();
-    WidgetStore.list().forEach(function(w) { WidgetStore.project(w.id); });
-    // Heap-attribution crumbs between post-strip and post-subagents (typeof-guarded, never awaited).
-    if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-widgetstore'); } catch (e) {} }
-    await loadAllDocuments();
-    if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-documents'); } catch (e) {} }
-    await loadAllActionStates(); // restore in-flight action states from IDB
-    if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-actionstates'); } catch (e) {} }
-    // Restore sub-agent records from IDB. Subs that were `running` at
-    // crash/reload time get re-queued in the worker pool so their loop
-    // resumes from the persisted chat history. See SubAgents.loadAll.
-    if (typeof SubAgents !== 'undefined' && SubAgents.loadAll) {
-        try { await SubAgents.loadAll(); } catch (e) { /* non-fatal */ }
+    bootPhase('hydration-wait');
+    // Preview only a successful live load. Keep the normal filtering and
+    // block pointer/keyboard activation until dependent state is restored.
+    var bootPreviewList = null;
+    function discardBootPreview() {
+        if (!bootPreviewList) return;
+        // Clear before unlocking; cleanup must not replace the boot error.
+        try {
+            bootPreviewList.innerHTML = '';
+            bootPreviewList._aaLastHtml = null;
+            bootPreviewList.inert = false;
+        } catch (cleanupError) { /* fail closed */ }
+        bootPreviewList = null;
     }
-    // F6 boot breadcrumb (core/015-boot-crumbs.js): typeof-guarded, fire-and-forget, never awaited.
-    if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-subagents'); } catch (e) {} }
-    cleanupStaleWorkspaces(); // remove old-format workspace metas with no files
-    setSetting('defaultWorkspaceRepo', null); // migration: remove stale default pointer
-    updateWorkspaceHeaderStatus(); // show local state immediately
-    // NAV-SYNC: guarded trigger (ui/040-tools-settings.js) — dedupes against the
-    // nav-driven sync fired by hideAllPanels() during this same startup path.
-    triggerNavWorkspaceSync(); // then sync with remote in background
+    try {
+        if (!_bootHydrationTimedOut && _chatsHydrated && !_storageDegraded && !chatSearchQuery) {
+            var bootList = document.getElementById('chat-list');
+            if (bootList && bootList.inert === false && !bootList.childElementCount) {
+                bootList.inert = true;
+                bootPreviewList = bootList;
+                _renderChatListNow();
+            }
+        }
+    } catch (previewError) {
+        discardBootPreview();
+    }
+    try {
+        await loadApiProviders();
+        bootPhase('loadApiProviders');
+        await loadProviderFromStorage();
+        bootPhase('loadProviderFromStorage');
+        // Sweep M4: hello sent '' before this point; now hand the SW the user's
+        // stored selection (null chatId = pure adopt, no run is aborted).
+        try {
+            if (typeof _panelProviderLoaded !== 'undefined') _panelProviderLoaded = true;
+            if (typeof pushProviderChangeToOffscreen === 'function' && typeof currentProvider !== 'undefined') pushProviderChangeToOffscreen(currentProvider);
+        } catch (e) {}
+        await loadToolPermissions();
+        bootPhase('loadToolPermissions');
+        await loadCacheTokenLimit();
+        bootPhase('loadCacheTokenLimit');
+        await loadAssumedContextTokens();
+        bootPhase('loadAssumedContextTokens');
+        await loadCustomSystemPrompt();
+        bootPhase('loadCustomSystemPrompt');
+        await loadHooksSettings();
+        bootPhase('loadHooksSettings');
+        await skillsReady;
+        bootPhase('skillsJoin');
+        await loadActiveSkills(true);
+        bootPhase('loadActiveSkills');
+        if (typeof appBootCrumb === 'function') appBootCrumb('boot-settings', phaseTimes);
+        phaseTimes = {};
+        window.pageWidgetPhaseMs = phaseTimes;
+        await importEmbeddedSkills();
+        bootPhase('importEmbeddedSkills');
+        // The SW boots before this import and loaded its own skillTools from the
+        // pre-import activeSkills setting — push a refresh so brand-new embedded
+        // skills' tools are recognised there too (isSkillTool / roster gate).
+        if (typeof pushSkillToolsRefreshToOffscreen === 'function') pushSkillToolsRefreshToOffscreen();
+        // Re-evaluate the reload-button gate now that skill tools are loaded. The gate
+        // call at the top of init() runs before skills load, so isSkillTool('extension_build')
+        // is false there and the button stays hidden. (Regression from the gating PR.)
+        if (typeof updateReloadBtnVisibility === 'function') updateReloadBtnVisibility();
+        await loadDashboardWidgets();
+        bootPhase('loadDashboardWidgets');
+        await WidgetStore.init();
+        bootPhase('WidgetStore.init');
+        WidgetStore.list().forEach(function(w) { WidgetStore.project(w.id); });
+        bootPhase('widget-project');
+        // Heap-attribution crumbs between post-strip and post-subagents (typeof-guarded, never awaited).
+        if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-widgetstore', phaseTimes); } catch (e) {} }
+        await loadAllDocuments();
+        if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-documents'); } catch (e) {} }
+        await loadAllActionStates(); // restore in-flight action states from IDB
+        if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-actionstates'); } catch (e) {} }
+        // Restore sub-agent records from IDB. Subs that were `running` at
+        // crash/reload time get re-queued in the worker pool so their loop
+        // resumes from the persisted chat history. See SubAgents.loadAll.
+        if (typeof SubAgents !== 'undefined' && SubAgents.loadAll) {
+            try { await SubAgents.loadAll(); } catch (e) { /* non-fatal */ }
+        }
+        // F6 boot breadcrumb (core/015-boot-crumbs.js): typeof-guarded, fire-and-forget, never awaited.
+        if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-subagents'); } catch (e) {} }
+        cleanupStaleWorkspaces(); // remove old-format workspace metas with no files
+        setSetting('defaultWorkspaceRepo', null); // migration: remove stale default pointer
+        updateWorkspaceHeaderStatus(); // show local state immediately
+        // NAV-SYNC: guarded trigger (ui/040-tools-settings.js) — dedupes against the
+        // nav-driven sync fired by hideAllPanels() during this same startup path.
+        triggerNavWorkspaceSync(); // then sync with remote in background
 
-    // Restore pending images and text from IndexedDB
-    await restorePendingImagesFromSession();
-    await restorePendingTextsFromStorage();
+        // Restore pending images and text from IndexedDB
+        await restorePendingImagesFromSession();
+        await restorePendingTextsFromStorage();
 
-    // Now render UI that depends on IndexedDB data
-    renderChatList();
+        // Now render UI that depends on IndexedDB data
+        renderChatList();
+        if (bootPreviewList) bootPreviewList.inert = false;
+    } catch (bootError) {
+        discardBootPreview();
+        throw bootError;
+    }
     renderAllActionPlacements(); // render action buttons in home/header/chat/sidebar
     updateModelDisplay();
     if (typeof appBootCrumb === 'function') { try { appBootCrumb('post-render'); } catch (e) {} }

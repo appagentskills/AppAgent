@@ -4438,7 +4438,8 @@ function _reconcileSubActionState(rec, reportStatus) {
 // transient (no retry) — a wrong 'transient' verdict would burn the single
 // retry on a deterministic failure.
 function _isTransientSubError(msg) {
-    if (!msg) return false;
+    // Its "messages.429.content.0" path is not a status code.
+    if (!msg || /block is bound to a different conversation/i.test(String(msg))) return false;
     return /failed to fetch|networkerror|network error|fetch failed|load failed|timeout|timed out|econnreset|econnrefused|enotfound|enetunreach|etimedout|socket hang up|connection[ ](reset|refused|closed|aborted)|temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504|529)\b/i.test(String(msg));
 }
 
@@ -4449,7 +4450,7 @@ function _isTransientSubError(msg) {
 // schedule below, up to SUBAGENT_THROTTLE_MAX_RETRIES attempts);
 // connection/fetch/timeout-class errors keep the single immediate retry.
 function _isThrottleSubError(msg) {
-    if (!msg) return false;
+    if (!msg || /block is bound to a different conversation/i.test(String(msg))) return false;
     return /rate.?limit|too many requests|overloaded|temporarily unavailable|\b(429|529)\b/i.test(String(msg));
 }
 

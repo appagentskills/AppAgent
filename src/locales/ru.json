@@ -755,7 +755,7 @@
   "Caveat Warning": "Предупреждение об оговорках",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Просить агента после каждого ответа завершать карточку прогресса чата итоговым состоянием (готово, PR открыт, готово с оговоркой или ошибка), которое показывается значком на карточках чатов и в заголовке. Не применяется к чисто разговорным ответам.",
   "Auto chat progress": "Автопрогресс чата",
-  "Display hook messages and responses in chat": "Показывать сообщения и ответы хуков в чате",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Показывать сообщения хуков, сохранённые в старых чатах. Новые хуки выполняются скрыто и не добавляют сообщений.",
   "Show Hook Messages": "Показывать сообщения хуков",
   "Large Content Caching": "Кэширование больших результатов",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Большие результаты автоматически кэшируются, чтобы агент мог просматривать их, не перегружая диалог. По умолчанию: 4 тыс. токенов.",

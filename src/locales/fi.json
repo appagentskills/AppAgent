@@ -755,7 +755,7 @@
   "Caveat Warning": "Varaumavaroitus",
   "Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.": "Pyydä agenttia viimeistelemään keskustelun edistymiskortti jokaisen vastauksen jälkeen lopputilalla (valmis, PR avattu, valmis varauksin tai epäonnistui); näytetään merkkinä keskustelukorteissa ja otsikon tilamerkissä. Ohitetaan pelkästään keskustelevissa vastauksissa.",
   "Auto chat progress": "Automaattinen keskustelun edistyminen",
-  "Display hook messages and responses in chat": "Näytä koukkujen viestit ja vastaukset keskustelussa",
+  "Show hook messages saved in older chats. New hooks run privately and add no messages.": "Näytä vanhoihin keskusteluihin tallennetut koukkuviestit. Uudet koukut toimivat yksityisesti eivätkä lisää viestejä.",
   "Show Hook Messages": "Näytä koukkuviestit",
   "Large Content Caching": "Suuren sisällön välimuistitus",
   "Large results are automatically cached so the Agent can browse them without overwhelming the conversation. Default: 4K tokens.": "Suuret tulokset tallennetaan automaattisesti välimuistiin, jotta agentti voi selata niitä kuormittamatta keskustelua. Oletus: 4K tokenia.",

@@ -409,6 +409,8 @@ function scanSwBundleGaps(raw) {
         // `executeTool = async function(...)` used by the worker/120-tool-
         // routing.js override of a shared symbol.
         /(?:^|[;\n{}])\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:async\s+)?function\b/g,
+        // Object/class accessors — `get name() {` / `set name(v) {` are definitions, not calls.
+        /(?:^|[,;\n{}])\s*(?:get|set)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\([^)]*\)\s*\{/g,
     ];
     for (var di = 0; di < declPatterns.length; di++) {
         var dm;
