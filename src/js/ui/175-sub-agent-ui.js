@@ -2689,6 +2689,7 @@ function renderWorkersStrip() {
     }
     function _doRender() {
         _renderScheduled = false;
+        try { if (typeof syncDormantProgressCard === 'function') syncDormantProgressCard(); } catch (e) {}
         // Only repaint the Workers strip when chip shape/state actually
         // changed. Heartbeat ticks (tool_calls_used++, last_activity_at)
         // fire the registry listener constantly, and rebuilding the

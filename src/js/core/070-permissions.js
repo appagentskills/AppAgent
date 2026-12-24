@@ -95,6 +95,7 @@ var GLOBAL_WRITE_KEYS = [
     'set_tldr',
     'set_links',
     'set_caveat',
+    'set_followups',
     'manage_skill:create',
     'manage_skill:update',
     'manage_skill:edit',
@@ -127,7 +128,8 @@ var GLOBAL_WRITE_KEYS = [
     'start_chat',
     // chat_history: read-only past-chat transcripts (tools/165-chat-history.js).
     // Listed as a write key so it shows in Settings; default 'ask' (below) —
-    // past chats may hold sensitive content, so every read prompts by default.
+    // past chats may hold sensitive content, so reads prompt by default.
+    // Exception: a chat reading its own history (isOwnChatHistoryRead below).
     'chat_history'
 ];
 
@@ -143,7 +145,8 @@ var GLOBAL_ASK_DEFAULT_KEYS = [
     'web_fetch',
     'local_folder:delete',
     'local_folder:write_local',
-    // chat_history exposes past chat transcripts — prompt by default.
+    // chat_history exposes past chat transcripts — prompt by default (a chat's
+    // own history is exempted in the gates, see isOwnChatHistoryRead).
     'chat_history'
 ];
 
@@ -669,6 +672,49 @@ function getLineageChatIds(chatId) {
         cur = next;
     }
     return back.concat([start], fwd);
+}
+
+// ── chat_history: a chat reading its own history ──────────────────────────
+// Calling chat of a tool dispatch. Same rule as targetChatId in both approval
+// gates (ui/150, worker/120): trusted dispatch options only, never tool args;
+// nested calls never inherit the foreground/streaming chat.
+function resolveChatHistoryCaller(options) {
+    options = options || {};
+    if (options.chatId) return options.chatId;
+    if (options.fromSandbox || options.fromWidget || options.parentToolCallId) return null;
+    return (typeof activeStreamingChatId !== 'undefined' && activeStreamingChatId)
+        || (typeof currentChatId !== 'undefined' && currentChatId) || null;
+}
+
+// chat_id:"current" → the calling chat (the model is never told its own id).
+// Returns { args } or { error }. Copies instead of mutating: approval rows are
+// matched on the original args.
+function resolveChatHistoryArgs(args, callerChatId) {
+    if (!args || args.chat_id !== 'current') return { args: args };
+    if (!callerChatId) return { error: 'chat_id "current" needs an identified calling chat, but this call has none. Pass an explicit chat_id.' };
+    return { args: Object.assign({}, args, { chat_id: String(callerChatId) }) };
+}
+
+// True when a chat_history call only reads the caller's own history: get, or
+// search limited to one chat, on the calling chat or its "Continue in a new
+// chat" lineage. Both gates then turn 'ask' into 'auto'. A sub-agent gets its
+// own chat only. Widget code keeps the prompt, also when it goes through
+// js_eval: such calls carry no parent tool call id (or an 'np' one when
+// nested deeper). Fails closed.
+function isOwnChatHistoryRead(args, callerChatId, options) {
+    try {
+        options = options || {};
+        if (!args || !callerChatId || options.fromWidget) return false;
+        if (options.fromSandbox && (!options.parentToolCallId || /^(?:prog_)+np_/.test(String(options.parentToolCallId)))) return false;
+        if (args.action !== 'get' && args.action !== 'search') return false;
+        if (typeof args.chat_id !== 'string' || !args.chat_id) return false;
+        var caller = String(callerChatId);
+        var target = resolveChatHistoryArgs(args, caller).args.chat_id;
+        if (target === caller) return true;
+        var c = (typeof chats !== 'undefined' && chats) ? chats[caller] : null;
+        if (c && (c.isSubAgent || c.subAgentId || c.parentChatId)) return false;
+        return getLineageChatIds(caller).indexOf(target) !== -1;
+    } catch (e) { return false; }
 }
 
 // ── Chat pin × lineage ────────────────────────────────────────────────────

@@ -24,12 +24,60 @@ describe('page event handler behavior',function(){
             syncChatControlsUI:function(id){paint.push(['controls',id]);ctl.push({id:id,running:g.isRunning,streaming:g.activeStreamingChatId,err:g.lastApiError});}
         };
         // Real shared rule from ui/220, loaded on its own (its showSnackbar must not shadow the spy).
-        var n=await loadModules(['src/js/ui/220-notification-system.js'],{globals:{document:document,window:g.window}});
-        g.shouldSendOsNotification=n.shouldSendOsNotification;g._silentHookChats={};
+        var n=await loadModules(['src/js/ui/220-notification-system.js'],{globals:{document:document,window:g.window,Platform:g.Platform}});
+        g.dispatchOsItem=n.dispatchOsItem;g.shouldSendOsNotification=n.shouldSendOsNotification;g._silentHookChats={};
         m=await loadModules(['src/js/app/035-agent-events.js','src/js/app/036-agent-event-handlers-page.js'],{globals:g});
         g=m.__scope; // loadModules copies primitive globals into its scope.
     });
+    test('thinking progress restores Search but never overwrites newer work',function(){
+        var el={textContent:'Search'};
+        g.document.querySelector=function(){return el;};
+        g.tn=function(n){return n+' tokens';};
+        function progress(total){m.AgentEvents.emit('thinkingProgress',{chatId:'a',total:total});}
+        progress(32); progress(64); progress(0);
+        assert.strictEqual(el.textContent,'Search');
+        progress(32); el.textContent='Reading'; progress(64);
+        assert.strictEqual(el.textContent,'Reading');
+        assert.strictEqual(m._thinkingProgressText('a'),undefined);
+        progress(0);
+        assert.strictEqual(el.textContent,'Reading');
+    });
+    test('thinking progress keeps a compact status and restores it after a transport wait',function(){
+        var el={textContent:'Reading docs',getAttribute:function(k){return k==='data-status'?'Reading docs':null;}};
+        g.document.querySelector=function(){return el;};
+        g.tn=function(n){return n+' tokens';};
+        m.AgentEvents.emit('thinkingProgress',{chatId:'a',total:32});
+        assert.strictEqual(el.textContent,'Reading docs');
+        m.AgentEvents.emit('thinkingProgress',{chatId:'a',total:0});
+        el.textContent='Retrying now';
+        m.AgentEvents.emit('thinkingProgress',{chatId:'a',total:40});
+        assert.strictEqual(el.textContent,'Reading docs');
+    });
+    test('thinking estimates stay local to chat and clear on reset and abort',function(){
+        var el={};
+        g.document.querySelector=function(){return el;};
+        g.tn=function(n){return n.toLocaleString('en-US')+' tokens';};
+        m.AgentEvents.emit('thinkingProgress',{chatId:'a',total:1200});
+        m.AgentEvents.emit('thinkingProgress',{chatId:'b',total:9});
+        assert.strictEqual(el.textContent,'Thinking… ~1,200 tokens');
+        m.AgentEvents.emit('thinkingProgress',{chatId:'a',total:0});
+        assert.strictEqual(el.textContent,'Thinking…');
+        assert.strictEqual(m._thinkingProgressText('b'),'Thinking… ~9 tokens');
+        m.AgentEvents.emit('streamAborted',{chatId:'b'});
+        assert.strictEqual(m._thinkingProgressText('b'),undefined);
+    });
     afterEach(function(){assert.deepStrictEqual(errors,[],'No swallowed listener/renderer errors');});
+    test('toolCallStarted syncs the Progress card line, except during a silent hook',function(){
+        var hook=false,seen=[];
+        g.showSpinner=function(){};
+        g._isChatInSilentHook=function(){return hook;};
+        g.updateProgressCardActivity=function(id){seen.push(id);};
+        m.AgentEvents.emit('toolCallStarted',{chatId:'a',name:'web_fetch',displayName:'Fetch'});
+        assert.deepStrictEqual(seen,['a']);
+        hook=true;
+        m.AgentEvents.emit('toolCallStarted',{chatId:'a',name:'set_tldr',displayName:'TLDR'});
+        assert.deepStrictEqual(seen,['a'],'silent hook leaves the line alone');
+    });
     test('stream replaces only an actively streaming assistant slot',function(){
         chats.a.messages=[{role:'assistant',isStreaming:true,content:'old'}];
         var next={role:'assistant',isStreaming:true,content:'new'};
@@ -123,10 +171,11 @@ describe('page event handler behavior',function(){
         chats.b.isSubAgent=true;m.AgentEvents.emit('notifyFinish',{chatId:'b'});
         assert.deepStrictEqual(notes,[]);
     });
-    test('crash sends an OS notification when away; never for sub-agents or silent-hook runs; not when focused',function(){
+    test('crash sends an OS notification when away; never for sub-agents or silent-hook runs; also when focused',function(){
         chats.b.title='Build';
         m.AgentEvents.emit('runCrashed',{chatId:'b'});
-        assert.deepStrictEqual(notes,[],'visible, focused, machine active');
+        assert.deepStrictEqual(notes,[{title:'Agent stopped \u2014 error',message:'Build',chatId:'b'}]);
+        notes.length=0;m.AgentEvents.emit('runStarted',{chatId:'b'});
         g.document.hidden=true;
         m.AgentEvents.emit('runCrashed',{chatId:'b'});
         assert.deepStrictEqual(notes,[{title:'Agent stopped \u2014 error',message:'Build',chatId:'b'}]);
@@ -144,10 +193,10 @@ describe('page event handler behavior',function(){
         m.AgentEvents.emit('runStarted',{chatId:'b'});m.AgentEvents.emit('notifyFinish',{chatId:'b'});
         assert.strictEqual(notes.length,2,'next run notifies normally');assert.strictEqual(notes[1].title,'Agent finished');
     });
-    test('keep-awake on + machine active + chat visible and focused: finish and crash do NOT notify',function(){
+    test('keep-awake on + machine active + chat visible and focused: only crash notifies',function(){
         keepAwake=true;g.window.isKeepAwakeEnabled=function(){return true;};
         m.AgentEvents.emit('notifyFinish',{chatId:'a'});m.AgentEvents.emit('runCrashed',{chatId:'a'});
-        assert.deepStrictEqual(notes,[],'keep-awake no longer forces notifications');
+        assert.deepStrictEqual(notes.map(function(n){return n.title;}),['Agent stopped \u2014 error']);
     });
     test('idle detection: 15 s interval; idle/locked notifies while visible+focused (once per finish); active again does not',function(){
         assert.strictEqual(idle.interval,15,'chrome.idle detection interval is the 15 s minimum');

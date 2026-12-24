@@ -544,6 +544,10 @@ async function callOpenRouterStreaming(currentProvider, messages, onThinking, on
                         } else {
                             chunks.push(encoded);
                         }
+                    } else if (env.type === 'thinkingProgress') {
+                        if (routesToClaudeOAuth && chatId && !reqMetrics.privateHook && typeof AgentEvents !== 'undefined') {
+                            AgentEvents.emit('thinkingProgress', { chatId: chatId, total: env.total });
+                        }
                     } else if (env.type === 'status') {
                         // Transport-level progress (429/529 backoff, concurrents
                         // slot park) from the SW streamer — NOT part of the SSE

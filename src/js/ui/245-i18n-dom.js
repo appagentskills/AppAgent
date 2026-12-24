@@ -12,8 +12,8 @@
 //   i18nBootApply(initP, ms)       core/120 init: bounded wait (I18N_BOOT_DEADLINE_MS) for i18nInit()
 //                                  + the IDB preference, then i18nApplyCurrent(); a late load
 //                                  (wedged IDB) re-applies and re-renders
-//   refreshI18nViews()             re-render the current view + chat list, buttons, action
-//                                  placements and the model display
+//   refreshI18nViews(prevPlaceholder) re-render the current view + chat list, buttons, action
+//                                  placements, the model display and the open chat's controls
 //   i18nLanguageOptionsHtml(sel)   the <option> list for Settings > Language ('auto' + I18N_LANGUAGES)
 //   syncSettingsPanelLanguage()    refill the gear quick-settings picker (#settings-panel-language,
 //                                  body.html) from the same option list + the stored preference;
@@ -128,12 +128,49 @@ async function i18nBootApply(initPromise, deadlineMs) {
     return false;
 }
 
-function refreshI18nViews() {
-    var view = (typeof currentView !== 'undefined') ? currentView : null;
+// Open chat: rebuild the message list, keeping expanded display cards open and
+// the scroll position.
+function _i18nRefreshChat() {
+    if (typeof renderMessages !== 'function') return;
+    var box = document.getElementById('messages'), top = box ? box.scrollTop : 0;
+    var open = (typeof captureExpandedDisplays === 'function') ? captureExpandedDisplays(box) : [];
+    renderMessages();
+    if (!open.length) return;
+    restoreExpandedDisplays(box, open);
+    if (box.scrollTop < top) box.scrollTop = top; // clamped while the cards were collapsed
+}
+
+// The composer's default placeholder in the active language.
+function _i18nComposerDefault() { return _i18nTr(typeof DEFAULT_COMPOSER_PLACEHOLDER === 'string' ? DEFAULT_COMPOSER_PLACEHOLDER : 'Send a message...'); }
+
+// Controls outside the message list whose text is set by code. Each step is guarded on its own.
+// prevPlaceholder: the default placeholder before the switch. Any other text except the English
+// default is a temporary hint and stays.
+function _i18nRefreshChatControls(prevPlaceholder) {
     try {
-        // 'chat': the message list is NOT re-rendered here. A new message-render call site raises the
-        // write-site ratchet (build/write-site-ratchet.json, build aborts); bubbles follow on their next render.
-        if (view === 'home') { if (typeof renderHome === 'function') renderHome(); }
+        var input = document.getElementById('message-input'), en = typeof DEFAULT_COMPOSER_PLACEHOLDER === 'string' ? DEFAULT_COMPOSER_PLACEHOLDER : 'Send a message...';
+        if (input && (input.placeholder === en || (prevPlaceholder && input.placeholder === prevPlaceholder)) && typeof resetComposerPlaceholder === 'function') resetComposerPlaceholder(input);
+    } catch (e) {}
+    try { if (typeof currentChatId !== 'undefined' && currentChatId && typeof syncPauseButtonUI === 'function') syncPauseButtonUI(currentChatId); } catch (e) {}
+    try {
+        if (typeof updateSubAgentSelfCard === 'function') {
+            if (typeof _selfCardKey !== 'undefined') _selfCardKey = null; // the change key has no language in it: force a repaint
+            updateSubAgentSelfCard();
+        }
+    } catch (e) {}
+}
+
+function refreshI18nViews(prevPlaceholder) {
+    var view = (typeof currentView !== 'undefined') ? currentView : null;
+    // In every view: the chat stays in memory behind Settings and is drawn again on return.
+    try { if (typeof refreshDisplayStoreHtml === 'function') refreshDisplayStoreHtml(); } catch (e) {}
+    // Force the next message render to be a full rebuild: the incremental path skips the "Show earlier
+    // messages" notice and the lineage banners. chatId stays, so the silent-hook gate still works.
+    try { if (typeof _lastRenderState !== 'undefined' && _lastRenderState) _lastRenderState.count = 0; } catch (e) {}
+    try {
+        // 'chat': the one message-render call site in this file is counted in build/write-site-ratchet.json.
+        if (view === 'chat') _i18nRefreshChat();
+        else if (view === 'home') { if (typeof renderHome === 'function') renderHome(); }
         else if (view === 'settings-page') { if (typeof renderSettingsPage === 'function') renderSettingsPage(); }
         else if (view === 'dashboard') { if (typeof renderDashboard === 'function') renderDashboard(); }
         else if (view === 'skills') { if (typeof renderSkillsList === 'function') Promise.resolve(renderSkillsList()).catch(function() {}); }
@@ -145,6 +182,7 @@ function refreshI18nViews() {
     try { if (typeof updateAllButtonStates === 'function') updateAllButtonStates(); } catch (e) {}
     try { if (typeof renderAllActionPlacements === 'function') renderAllActionPlacements(); } catch (e) {}
     try { if (typeof updateModelDisplay === 'function') updateModelDisplay(); } catch (e) {}
+    _i18nRefreshChatControls(prevPlaceholder);
     try { syncSettingsPanelLanguage(); } catch (e) {} // gear panel picker: new pref + translated 'Auto' label
     try { applyI18n(document); } catch (e) {} // static DOM + any data-i18n markup the re-render produced
     return view;
@@ -182,6 +220,7 @@ function setAppLanguage(code) { var run = function() { return _i18nSwitchLanguag
 
 async function _i18nSwitchLanguage(code) {
     var pref = normalizeAppLanguagePref(code), resolved = _i18nResolve(pref), dir = _i18nDirFor(resolved);
+    var prevPlaceholder = _i18nComposerDefault(); // before the catalog changes
     _i18nPrefGen++; appLanguagePref = pref;
     if (typeof setSetting === 'function') { try { await setSetting('uiLanguage', pref); } catch (e) {} } // 1. IDB (preference)
     _i18nWriteMirror(resolved, dir);                                                                     // 1. appStorage mirror (resolved)
@@ -189,7 +228,7 @@ async function _i18nSwitchLanguage(code) {
     if (typeof i18nInit === 'function') { try { await i18nInit({ language: pref }); } catch (e) {} }    // 3. catalog (explicit pref: no IDB re-read)
     var active = (typeof i18nLang === 'function') ? i18nLang() : resolved;
     if (active !== resolved) { dir = (typeof i18nDir === 'function') ? i18nDir() : _i18nDirFor(active); _i18nWriteMirror(active, dir); _i18nSetHtmlLangDir(active, dir); }
-    refreshI18nViews();                                                                                  // 4. re-render + applyI18n(document)
+    refreshI18nViews(prevPlaceholder);                                                                   // 4. re-render + applyI18n(document)
     _i18nNotifyWorker(pref);                                                                             // 5. SW last
     return active;
 }

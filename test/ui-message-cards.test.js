@@ -396,11 +396,41 @@ describe('ui message cards › tool-call groups (renderMessages)', function() {
         var chat = toolChat('"ok"'), r = await renderChat(chat, { compactToolCalls: true });
         var area = r.dom.$('#msg-1 details.compact-tools-area');
         assert.ok(area, 'compact area'); assert.strictEqual(area.open, false);
-        assert.strictEqual(area.querySelector('.compact-tools-status').textContent, '1 tool call');
+        assert.strictEqual(area.querySelector('.compact-tools-status').textContent, 'Fetching <b>rows</b> · 1 tool call');
+        assert.strictEqual(area.querySelector('.compact-tools-status b'), null, 'status escaped');
         assert.strictEqual(r.dom.$('#msg-2').style.display, 'none', 'result row hidden in compact mode');
         area.open = true; U.fireInline(area, 'toggle', r.m);
         assert.strictEqual(r.g.compactAreaExpandedState['c1:1'], true);
         r.m.renderMessages(); assert.strictEqual(r.dom.$('#msg-1 details.compact-tools-area').open, true);
+    }, { tags: ['unit'] });
+    async function header(calls, opts) {
+        opts = opts || {}; U.cleanupAll();
+        var msgs = [{ role: 'user', content: 'hello' }, { role: 'assistant', content: '', tool_calls: calls }];
+        calls.forEach(function(c) { msgs.push({ role: 'tool', tool_call_id: c.id, name: c.function.name, content: 'ok' }); });
+        if (opts.streaming) msgs.push({ role: 'assistant', content: '', isStreaming: true, tool_calls: opts.streaming });
+        if (!opts.live) msgs.push({ role: 'assistant', content: 'Done' });
+        var r = await renderChat({ id: 'c1', messages: msgs }, Object.assign({ compactToolCalls: true, showApiStats: !!opts.stats, isChatRunning: function() { return !!opts.live; }, _transportStatusText: function() { return null; }, _thinkingProgressText: function() { return null; } }, opts.globals));
+        var el = r.dom.$('.compact-tools-status');
+        return { text: el && el.textContent, status: el && el.getAttribute('data-status') };
+    }
+    var THINK = { _thinkingProgressText: function() { return 'Thinking… ~9 tokens'; } };
+    var READ = tc('t1', 'web_fetch', { status_message: 'Reading "docs"' }), BARE = tc('t1', 'web_fetch', {});
+    test('compact header live: status beats thinking, transport beats status, thinking fills an empty status', async function() {
+        assert.deepStrictEqual(await header([READ], { live: true, globals: THINK }), { text: 'Reading "docs"', status: 'Reading "docs"' });
+        var limited = Object.assign({ _transportStatusText: function() { return 'Rate limited'; } }, THINK);
+        assert.strictEqual((await header([READ], { live: true, globals: limited })).text, 'Rate limited');
+        assert.deepStrictEqual(await header([BARE], { live: true, globals: THINK }), { text: 'Thinking… ~9 tokens', status: '' });
+    }, { tags: ['unit'] });
+    test('compact header: a new streaming call without status shows its own title', async function() {
+        var next = tc('t2', 'servicenow_api', {}); next.function.arguments = '{"method":"GE';
+        var h = await header([READ], { live: true, streaming: [next] });
+        assert.match(h.text, /ServiceNow API/); assert.strictEqual(h.status, '');
+    }, { tags: ['unit'] });
+    test('compact header finished: last work status plus count, hook and progress tools never supply it', async function() {
+        var hooks = ['set_chat_title', 'set_tldr', 'set_links', 'set_caveat', 'set_followups', 'update_action_state'].map(function(n, i) { return tc('h' + i, n, { status_message: 'Hook ' + n }); });
+        assert.strictEqual((await header([READ].concat(hooks), { stats: true })).text, 'Reading "docs" · 7 tool calls');
+        assert.strictEqual((await header(hooks, { stats: true })).text, '6 tool calls');
+        assert.strictEqual((await header([BARE])).text, '1 tool call');
     }, { tags: ['unit'] });
     test('collapseOtherTools closes every open panel except the target, scoped to the container', async function() {
         var m = await load();

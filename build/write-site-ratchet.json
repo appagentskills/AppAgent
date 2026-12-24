@@ -24,7 +24,7 @@
       "src/js/core/135-widget-store.js": 1,
       "src/js/core/140-skills-engine.js": 1,
       "src/js/tools/010-iframe-tool.js": 4,
-      "src/js/tools/020-tool-execution.js": 7,
+      "src/js/tools/020-tool-execution.js": 8,
       "src/js/tools/080-widget-tools.js": 2,
       "src/js/tools/090-display-templates.js": 2,
       "src/js/tools/100-prompt-user.js": 8,
@@ -40,7 +40,7 @@
       "src/js/ui/210-chat-menus.js": 3,
       "src/js/ui/260-content-format.js": 1,
       "src/js/ui/270-iframe-panel.js": 1,
-      "src/js/worker/020-page-stubs.js": 6,
+      "src/js/worker/020-page-stubs.js": 7,
       "src/js/worker/100-agent-event-broadcast.js": 1,
       "src/js/worker/115-storage.js": 4,
       "src/js/worker/120-tool-routing.js": 6,
@@ -48,11 +48,11 @@
       "src/platform/extension/background.js": 1
     },
     "renderMessages": {
-      "src/js/app/036-agent-event-handlers-page.js": 16,
+      "src/js/app/036-agent-event-handlers-page.js": 17,
       "src/js/app/040-send-message.js": 5,
       "src/js/app/045-agent-port-bridge-page.js": 5,
       "src/js/core/120-init.js": 2,
-      "src/js/tools/020-tool-execution.js": 3,
+      "src/js/tools/020-tool-execution.js": 4,
       "src/js/tools/080-widget-tools.js": 1,
       "src/js/tools/100-prompt-user.js": 4,
       "src/js/tools/120-actions.js": 1,
@@ -68,7 +68,8 @@
       "src/js/ui/175-sub-agent-ui.js": 1,
       "src/js/ui/180-search.js": 4,
       "src/js/ui/240-layout.js": 2,
-      "src/js/ui/250-message-render.js": 7
+      "src/js/ui/245-i18n-dom.js": 1,
+      "src/js/ui/250-message-render.js": 9
     },
     "currentChatIdAssign": {
       "src/js/core/030-config.js": 1,

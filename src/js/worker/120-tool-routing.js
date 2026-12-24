@@ -1749,6 +1749,15 @@ if (typeof requestProgrammaticToolApproval !== 'function') {
             permission = 'auto';
             baseResult.permission = 'auto';
         }
+        // chat_history on the caller's own chat or its continuation lineage runs
+        // without a prompt (core/070 isOwnChatHistoryRead). Any 'ask' is downgraded:
+        // a user-chosen 'ask' is stored exactly like the default. Mirrors ui/150.
+        if (toolName === 'chat_history' && permission === 'ask'
+            && typeof isOwnChatHistoryRead === 'function'
+            && isOwnChatHistoryRead(args, targetChatId, options)) {
+            permission = 'auto';
+            baseResult.permission = 'auto';
+        }
         if (permission === 'allow') {
             return Object.assign({ allowed: true }, baseResult);
         }

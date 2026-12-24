@@ -281,7 +281,7 @@ describe('ui settings › API providers list', function() {
             getLlmEndpointById: function(id) { return id === 'e1' ? ep : null; },
             saveApiProvider: function(p) { provs.push(p); return Promise.resolve(); },
             deleteApiProvider: function(n) { var i = provs.findIndex(function(p) { return p.name === n; }); if (i >= 0) provs.splice(i, 1); return Promise.resolve(); },
-            updateModelDisplay: U.recorder(), saveProviderToStorage: U.recorder() });
+            changeProvider: U.recorder(), updateModelDisplay: U.recorder(), saveProviderToStorage: U.recorder() });
         var dom = await U.mountDom({ html: '<div id="llm-endpoints-list"></div><div id="custom-api-providers-list"></div>' +
             '<input id="provider-name" value="M1"><input id="provider-model" value="m"><input id="provider-provider" value="">' +
             '<div id="provider-auth-kind"><div class="radio-option selected" data-value="endpoint"></div></div>' +

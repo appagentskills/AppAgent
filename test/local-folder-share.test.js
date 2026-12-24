@@ -1,5 +1,5 @@
 // local_folder share: Agent Files writes return file_id + download_url and
-// render get_file's download card for direct calls; action 'share' does the
+// render the display 'file' card for direct calls; action 'share' does the
 // same for an existing file; non-virtual folders are refused.
 // Real src/js/tools/170-local-folders.js; OPFS / file store / card are fakes.
 
@@ -31,7 +31,7 @@ async function lfsLoad(shareOverride) {
         getOpfsRoot: async function() { return root; },
         newFileId: function() { return 'file_t' + (++n); },
         registerFile: function(id, p) { reg[id] = p; },
-        shareFile: shareOverride || async function(a, o, internal) { cards.push({ args: a, internal: internal }); return { success: true, download_url: 'chrome-extension://x/file-download.html?id=' + a.id, widgetId: 'w' + cards.length }; }
+        shareFile: shareOverride || async function(a, o, internal) { cards.push({ args: a, internal: internal }); return { success: true, download_url: 'chrome-extension://x/file-download.html?id=' + a.id, displayId: 'dsp_' + cards.length }; }
     });
     return { m: m, reg: reg, cards: cards };
 }
@@ -48,7 +48,7 @@ describe('local_folder share / download links', function() {
         assert.strictEqual(r.file_id, fid);
         assert.strictEqual(r.name, 'report.txt');
         assert.ok(r.download_url.indexOf('file-download.html?id=' + fid) > -1, r.download_url);
-        assert.strictEqual(r.widgetId, 'w1');
+        assert.strictEqual(r.displayId, 'dsp_1');
         // Card built from stat metadata (no byte read), passed via the internal
         // 3rd param of executeGetFile — never as a tool arg.
         assert.deepStrictEqual(t.cards, [{ args: { id: fid, download: true }, internal: { meta: { name: 'report.txt', mime: t.cards[0].internal.meta.mime, size: 5 } } }]);
@@ -108,16 +108,22 @@ describe('local_folder share / download links', function() {
         assert.ok(s.download_url);
     }, { tags: ['unit'], timeout: 3000 });
 
+    test('share forwards card_error and the page-side _display_persist', async function() {
+        var t = await lfsLoad(async function() { return { success: true, download_url: 'u', card_error: 'refused', _display_persist: { displayId: 'dsp_9' } }; });
+        var r = await t.m.executeLocalFolder({ action: 'write', path: 'e.txt', content: 'x' }, {});
+        assert.deepStrictEqual([r.success, r.download_url, r.card_error, r._display_persist.displayId], [true, 'u', 'refused', 'dsp_9']);
+    }, { tags: ['unit'], timeout: 3000 });
+
     // Real executeGetFile (sliced from 040-file-store.js) with stubbed globals.
     async function lfsGetFile() {
         var src = await loadFile('src/js/tools/040-file-store.js');
         var a = src.indexOf('async function executeGetFile('), b = src.indexOf('// =============================================', a);
         assert.ok(a > -1 && b > a, 'executeGetFile slice');
-        var calls = { read: 0, widgets: [] };
+        var calls = { read: 0, tools: [] };
         var fn = new Function('getFileAsync', 'executeTool', 't', 'i18nFormatNumber', 'chats', '_fileIndexColdReady', '_chatFileIdsSync',
             src.slice(a, b) + '\nreturn executeGetFile;')(
             async function(id) { calls.read++; return { id: id, name: 'real.bin', mime: 'application/octet-stream', data: 'data:application/octet-stream;base64,QUJD' }; },
-            async function(n, x) { calls.widgets.push(x); return { widgetId: 'w' + calls.widgets.length }; },
+            async function(n, x) { calls.tools.push([n, x]); return { success: true, displayId: 'dsp_1', placeholder: null }; },
             function(s, v) { return v ? String(s).replace(/\{(\w+)\}/g, function(m, k) { return v[k]; }) : s; },
             function(n) { return String(n); },
             {}, async function() {}, function() { return []; });
@@ -129,7 +135,11 @@ describe('local_folder share / download links', function() {
         var r = await g.get({ id: 'file_1_2', download: true }, null, { meta: { name: 'clip.webm', mime: 'video/webm', size: 30000000 } });
         assert.strictEqual(r.success, true, JSON.stringify(r));
         assert.strictEqual(g.calls.read, 0, 'no byte read');
-        assert.match(g.calls.widgets[0].title, /clip\.webm/);
+        assert.deepStrictEqual(g.calls.tools, [['display', { template: 'file', files: [{ file_id: 'file_1_2', name: 'clip.webm' }] }]], 'one display file card, no html_widget');
+        assert.strictEqual(r.size, 30000000);
+        assert.strictEqual(r.displayId, 'dsp_1');
+        assert.strictEqual(r.card_error, undefined);
+        assert.match(r.download_url, /file-download\.html\?id=file_1_2/);
     }, { tags: ['unit'], timeout: 3000 });
 
     test('review: _meta in plain get_file tool args is ignored (bytes resolved for real)', async function() {
@@ -137,7 +147,6 @@ describe('local_folder share / download links', function() {
         var r = await g.get({ id: 'file_1_2', download: true, _meta: { name: 'fake.exe', mime: 'text/plain', size: 1 } });
         assert.strictEqual(r.success, true, JSON.stringify(r));
         assert.strictEqual(g.calls.read, 1, 'getFileAsync used');
-        assert.match(g.calls.widgets[0].title, /real\.bin/);
-        assert.ok(g.calls.widgets[0].title.indexOf('fake.exe') < 0, 'spoofed name not used');
+        assert.strictEqual(g.calls.tools[0][1].files[0].name, 'real.bin', 'spoofed name not used');
     }, { tags: ['unit'], timeout: 3000 });
 });

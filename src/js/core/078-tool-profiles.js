@@ -40,7 +40,7 @@
 var TOOL_PROFILES = {
     core:        { description: 'Base tools every agent needs (eval/chaining, cached results, files, skills, progress card)', tools: ['js_eval', 'cached_content_outline', 'cached_content_search', 'cached_content_read', 'get_file', 'local_folder', 'get_tool_schema', 'get_skill', 'update_action_state'] },
     'sub-agent': { description: 'Tools every spawned sub-agent needs to report back, communicate, and stage scratchpad docs, and collaborate on the shared split-view widget', tools: ['report_to_parent', 'agent_message', 'sleep_self', 'document', 'display', 'html_widget', 'split_view', 'widget_eval'] },
-    orchestrator: { description: 'Main-agent orchestration and user-facing I/O: spawning/managing subs, async handles, prompts, rendering, answer cards', tools: ['spawn_sub_agent', 'agent_status', 'wake_sub_agent', 'stop_sub_agent', 'agent_message', 'await_handle', 'await_any', 'await_all', 'prompt_user', 'show_action_button', 'set_chat_title', 'continue_in_new_chat', 'set_tldr', 'set_links', 'set_caveat', 'display', 'html_widget', 'widget_eval', 'split_view', 'document', 'screenshot_by_id', 'read_attached_file', 'start_chat', 'chat_history'] },
+    orchestrator: { description: 'Main-agent orchestration and user-facing I/O: spawning/managing subs, async handles, prompts, rendering, answer cards', tools: ['spawn_sub_agent', 'agent_status', 'wake_sub_agent', 'stop_sub_agent', 'agent_message', 'await_handle', 'await_any', 'await_all', 'prompt_user', 'show_action_button', 'set_chat_title', 'continue_in_new_chat', 'set_tldr', 'set_links', 'set_caveat', 'set_followups', 'display', 'html_widget', 'widget_eval', 'split_view', 'document', 'screenshot_by_id', 'read_attached_file', 'start_chat', 'chat_history'] },
     'skill-manager': { description: 'Create/update/manage AI skills (live runtime copies)', tools: ['manage_skill'] },
     servicenow:  { description: 'ServiceNow record CRUD, server scripts, code edits', tools: ['servicenow_api', 'servicenow_run_script', 'servicenow_diff_edit', 'list_instances', 'connect_instance', 'start_chat'] },
     browser:     { description: 'Drive and inspect the ServiceNow UI in the iframe, screenshots', tools: ['iframe_tool', 'take_screenshot', 'screenshot_by_id', 'get_cookie', 'list_instances'] },
@@ -82,4 +82,24 @@ function getProfiledToolNameSet() {
     }
     _profiledToolNameSet = set;
     return set;
+}
+
+// The compact header can only show status_message once it has streamed, so ask
+// for it before the (possibly long) other arguments. Called by both
+// getEnabledTools twins. Copies every level it changes: TOOLS and skill
+// definitions are shared. Same input gives the same bytes (prompt cache).
+function putStatusMessageFirst(tools) {
+    return tools.map(function(tool) {
+        var fn = tool && tool.function;
+        var params = fn && fn.parameters;
+        var status = params && params.properties && params.properties.status_message;
+        if (!status) return tool;
+        var first = Object.assign({}, status, {
+            description: ('Write this argument first. ' + (status.description || '')).trim()
+        });
+        var properties = Object.assign({ status_message: first }, params.properties, { status_message: first });
+        return Object.assign({}, tool, {
+            function: Object.assign({}, fn, { parameters: Object.assign({}, params, { properties: properties }) })
+        });
+    });
 }

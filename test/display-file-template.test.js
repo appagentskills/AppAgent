@@ -30,7 +30,7 @@ describe('display file template', function() {
         assert.strictEqual(d.querySelector('b'), null);
         assert.strictEqual(d.querySelector('.display-file-name').textContent, evil);
         assert.strictEqual(d.querySelector('.display-file-dl').getAttribute('data-file-id'), 'id" onclick="bad()');
-        assert.strictEqual(d.querySelectorAll('[onclick]').length, 1);
+        assert.deepStrictEqual(Array.from(d.querySelectorAll('[onclick]')).map(function(b) { return b.getAttribute('onclick'); }), ['displayFileOpen(this)', 'displayFileDownload(this)']);
         var ok = dftDoc(m.generateFile({ files: [{ file_id: 'f', name: 'a.png', thumb: 'data:image/jpeg;base64,AAAA' }] }));
         assert.strictEqual(ok.querySelector('img.display-file-thumb').getAttribute('src'), 'data:image/jpeg;base64,AAAA');
     }, { tags: ['unit'] });
@@ -60,7 +60,9 @@ describe('display file template', function() {
             lfStatFile: async function() { return { lastModified: 1700000000000 }; },
             lfGetFile: async function() { return { file: 'BLOB' }; },
             resolveFile: async function(id) { return id === 'f_ok' ? { name: 'x.bin', mime: 'application/octet-stream', size: 3, blob: 'B' } : null; },
-            fileStoreThumbnail: async function(blob, mime, max) { calls.push(['thumb', blob, max]); return { data_url: 'data:image/jpeg;base64,QQ==' }; }
+            createImageBitmap: async function(blob) { calls.push(['thumb', blob]); return { width: 40, height: 30 }; },
+            OffscreenCanvas: function() { this.getContext = function() { return { fillRect: function() {}, drawImage: function() {} }; }; this.convertToBlob = async function() { return new Blob(['A']); }; },
+            _ufsBytesToB64: function() { return 'QQ=='; }
         });
         var out = await m.resolveDisplayFiles({ template: 'file', files: ['out/a.png', { path: 'missing.txt' }, { file_id: 'f_ok', description: 'd' }, { file_id: 'nope' }, {}] });
         var f = out.files;
@@ -70,7 +72,7 @@ describe('display file template', function() {
         assert.match(f[3].error, /nope/);
         assert.ok(f[4].error);
         assert.deepStrictEqual(calls.filter(function(c) { return c[0] === 'share'; })[0], ['share', 'virtual', 'out/a.png', false]);
-        assert.deepStrictEqual(calls.filter(function(c) { return c[0] === 'thumb'; }), [['thumb', 'BLOB', 96]]);
+        assert.deepStrictEqual(calls.filter(function(c) { return c[0] === 'thumb'; }), [['thumb', 'BLOB']]);
         var d = dftDoc(m.generateFile(out));
         assert.strictEqual(d.querySelectorAll('.display-file-dl').length, 2);
         assert.strictEqual(d.querySelectorAll('.display-file-error').length, 3);

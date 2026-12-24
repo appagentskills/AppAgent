@@ -131,6 +131,16 @@ async function requestProgrammaticToolApproval(toolName, args, options) {
         baseResult.permission = 'auto';
     }
 
+    // chat_history on the caller's own chat or its continuation lineage runs
+    // without a prompt (core/070 isOwnChatHistoryRead). Any 'ask' is downgraded:
+    // a user-chosen 'ask' is stored exactly like the default. Mirrored in worker/120.
+    if (toolName === 'chat_history' && permission === 'ask'
+        && typeof isOwnChatHistoryRead === 'function'
+        && isOwnChatHistoryRead(args, targetChatId, options)) {
+        permission = 'auto';
+        baseResult.permission = 'auto';
+    }
+
     // 'allow' — always execute silently
     if (permission === 'allow') {
         return Object.assign({ allowed: true }, baseResult);

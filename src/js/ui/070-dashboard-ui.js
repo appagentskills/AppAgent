@@ -945,7 +945,8 @@ window.addEventListener('message', function(event) {
         var name = event.data.name || 'download';
         var reqId = event.data.reqId;
         var src = event.source;
-        // Ack the real outcome so the card (tools/040-file-store.js) can show it.
+        // Ack the real outcome so the widget can show it. Download cards saved in
+        // older chats (html_widget) still post this; new ones use display 'file'.
         // Cards without a reqId simply ignore the ack. The reply post can throw
         // when the widget iframe was torn down: swallow, nobody is listening.
         var reply = function(ok, error) {

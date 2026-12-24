@@ -32,7 +32,7 @@ async function loadReplay() {
 
 // Real SW translation: Anthropic SSE events → the OpenAI-chunk envelopes the
 // page consumes.
-async function runSwStream(events) {
+async function runSwStream(events, progress, onPendingRead) {
     var bg = await loadFile('src/platform/extension/background.js');
     var fn = _bo_cut(bg, 'async function runClaudeOAuthStream(', 'chrome.runtime.onConnect.addListener(function(port) {');
     var wire = events.map(function(ev) { return 'event: ' + ev.type + '\ndata: ' + JSON.stringify(ev) + '\n\n'; }).join('');
@@ -42,6 +42,7 @@ async function runSwStream(events) {
         headers: { get: function() { return null; }, forEach: function() {} },
         body: { getReader: function() { return {
             read: function() {
+                if (sent && onPendingRead) return onPendingRead().then(function() { return { done: true }; });
                 if (sent) return Promise.resolve({ done: true, value: undefined });
                 sent = true; return Promise.resolve({ done: false, value: new TextEncoder().encode(wire) });
             },
@@ -69,7 +70,10 @@ async function runSwStream(events) {
     var names = Object.keys(deps);
     var run = new Function(names.join(','), fn + '\nreturn runClaudeOAuthStream;').apply(null, names.map(function(k) { return deps[k]; }));
     var out = [];
-    await run({ model: 'claude-opus-5-5' }, function(e) { out.push(e); }, null);
+    await run({ model: progress ? 'claude-opus-5-6' : 'claude-opus-5-5' }, function(e) {
+        if (progress && e.type === 'thinkingProgress') progress.push(e.total);
+        out.push(e);
+    }, null);
     var errs = out.filter(function(e) { return e.type === 'error'; });
     assert.strictEqual(errs.length, 0, 'SW stream errored: ' + JSON.stringify(errs));
     return out.filter(function(e) { return e.type === 'sse'; }).map(function(e) { return e.data; });
@@ -126,6 +130,29 @@ function interleavedEvents() {
     ];
 }
 
+describe('redacted thinking progress', function() {
+    test('coalesced estimates paint during a pending read, then clear at EOF', async function() {
+        var events = interleavedEvents().slice(0, 3), totals = [], pending;
+        events[2].delta.estimated_tokens = 20;
+        events.push({ type: 'content_block_delta', index: 0, delta: {type: 'thinking_delta', estimated_tokens: 80} });
+        await runSwStream(events, totals, async function() {
+            await new Promise(function(resolve) { setTimeout(resolve, 210); });
+            pending = totals.slice();
+        });
+        assert.deepStrictEqual(pending, [20, 100]);
+        assert.deepStrictEqual(totals, [20, 100, 0]);
+    });
+    test('empty estimate deltas leave opaque replay untouched', async function() {
+        var events = interleavedEvents(), totals = [];
+        events[1].content_block = { type: 'redacted_thinking', data: 'opaque' };
+        events[2].delta = { type: 'thinking_delta', estimated_tokens: 12, thinking: '' };
+        events.splice(3, 1);
+        var page = await runPageStream(await runSwStream(events, totals), OAUTH);
+        assert.deepStrictEqual(totals, [12, 0]);
+        assert.deepStrictEqual((await loadReplay()).transform(asMsg(page.final)).content[0], events[1].content_block);
+    });
+});
+
 function asMsg(final) {
     var msg = { role: 'assistant', content: final.content, tool_calls: final.tool_calls, reasoning_details: final.reasoning_details };
     if (final.block_order) msg.block_order = final.block_order;
@@ -135,7 +162,13 @@ function types(blocks) { return blocks.map(function(b) { return b.type; }); }
 
 describe('fix 1: assistant content-block order preserved on replay', function() {
     test('SW → page → replay: [thinking, text, thinking, tool_use] keeps its order', async function() {
-        var chunks = await runSwStream(interleavedEvents());
+        var events = interleavedEvents(), totals = [];
+        events[2].delta.estimated_tokens = 200;
+        events.splice(3, 0, ...[null, undefined, 1000].map(function(n) {
+            return { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '', estimated_tokens: n } };
+        }));
+        var chunks = await runSwStream(events, totals);
+        assert.deepStrictEqual(totals, [200, 1200, 0]);
         var r = await runPageStream(chunks, OAUTH);
         assert.deepStrictEqual(r.final.block_order, [
             { t: 'r', i: 0 }, { t: 'x', s: 0, e: 13 }, { t: 'r', i: 2 }, { t: 'u', id: 'toolu_1' }

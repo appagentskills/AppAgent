@@ -209,7 +209,7 @@ describe('review fixes (PR #1167)', function() {
     }, { tags: ['unit'] });
     test('streaming: no heartbeat for HF, no blocking catalog wait, no HF referer', async function() {
         var src = await loadFile('src/js/app/010-llm-streaming.js');
-        assert.match(src, /if \(!isHuggingFace\) _stampCacheHeartbeat\(chatId, requestBody, currentProvider\);/);
+        assert.match(src, /if \(!reqMetrics\.privateHook && !nativeProtocol && !isHuggingFace\) _stampCacheHeartbeat\(chatId, requestBody, currentProvider\);/);
         assert.match(src, /if \(hbIsHF\) \{ delete reg\[chatId\]; return false; \}/);
         assert.match(src, /if \(!hbIsHF\) \{\s*hbHeaders\['HTTP-Referer'\]/);
         assert.ok(src.indexOf('setTimeout(function() { r(null); }, 3000)') < 0, '3s catalog race removed');
@@ -237,7 +237,9 @@ describe('wiring', function() {
     test('streaming path applies the adapter and computes HF cost', async function() {
         var src = await loadFile('src/js/app/010-llm-streaming.js');
         assert.match(src, /requestBody = adaptRequestBodyForHuggingFace\(requestBody, provider, getCachedHuggingFaceModelCatalog\(\)\)/);
-        assert.ok(src.indexOf('adaptRequestBodyForHuggingFace(requestBody') < src.indexOf('reqMetrics.requestBody = requestBody'));
+        var wire = src.indexOf('var wireBody = nativeProtocol ?');
+        assert.ok(src.indexOf('adaptRequestBodyForHuggingFace(requestBody') < wire);
+        assert.ok(wire < src.indexOf('reqMetrics.requestBody = wireBody'));
         assert.match(src, /resolveHuggingFacePricing\(hfCatalog, requestBody\.model, provider\.provider, hfRoutedProvider\)/);
         assert.match(src, /typeof errorData\.error === 'string'/);
         assert.match(src, /delete body\.stream_options;/);

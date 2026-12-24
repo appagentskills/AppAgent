@@ -449,6 +449,9 @@ function kbdHandleKeydownCapture(e) {
     if (!e || e.defaultPrevented || (e.key !== 'Escape' && e.key !== 'Esc')) return;
     var s = matchShortcut(e, kbdIsMac(), { phase: 'capture' });
     if (!s || !_kbdIsAvailable(s)) return;
+    // A script-dispatched Esc (e.g. an agent closing a dialog) must not pause the
+    // agent. Return before preventDefault so other Esc handlers still get it.
+    if (s.id === 'pause' && e.isTrusted === false) return;
     if (s.when && !s.when(e)) return;
     e.preventDefault();
     if (e.repeat && !s.repeatable) return; // holding Esc must not pause/resume repeatedly

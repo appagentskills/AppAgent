@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.2.0
+
+### New
+- Follow-up prompt buttons appear after answers.
+- File cards show previews, with Open and Open in folder.
+- Agent Files are grouped by time, and the agent can flag files for your attention.
+- Turn off a hook directly from its answer card.
+
+### Changes
+- Live tool status shows in the compact header and Progress card.
+- Estimated thinking tokens show for Claude sign-in with Opus and Sonnet 5.6+.
+- Newly added models are selected and newly added skills are activated by default.
+- Sub-agents stop at 90% context and tell the parent chat.
+- A chat can read its own history without approval.
+- More tools have friendly, translated labels, and the open chat updates when you change the language.
+
+### Fixes
+- Fixed the main chat not summarizing automatically at 90% context.
+- Messages are no longer lost when the agent connection is down or the API returns an error.
+- Fixed repeated or misreported tool calls after a pause or new message, and duplicate runs after a wake-up.
+- Continue works again after an interrupted reply.
+- Paused chats no longer show a stuck spinner, and paused sub-agents are no longer reported as done.
+- Re-grant works again on connected folders that stopped responding.
+
+---
+
 ## v1.1.51
 
 ### Changes

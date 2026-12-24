@@ -37,7 +37,8 @@
 //   setLocalFolderAccess(id, access)       -> publicEntry
 //   updateLocalFolder(id, {label, access}) -> publicEntry
 //   localFolderPermissionState(id)         -> 'granted'|'prompt'|'denied'|'none'
-//   regrantLocalFolder(id)                 -> state (page only, user gesture)
+//   regrantLocalFolder(id, {onLate})       -> state | 'unresponsive' (page only, user gesture)
+//   repickLocalFolder(id, opts)            -> publicEntry|null: new handle, same id (page only, user gesture)
 //   lfListDir(folder, path)                -> [{name, path, kind, size?, lastModified?}]
 //   lfReadFileBytes(folder, path)          -> {bytes, name, mime, size, lastModified}
 //   lfReadFileAsDataUrl(folder, path)      -> {data_url, name, mime, size}
@@ -298,11 +299,13 @@ function _lfMode(access) { return access === 'readwrite' ? 'readwrite' : 'read';
 // never settled, so the Documents Sources rail stayed on "Loading…"); after this many ms the
 // passive query reads as 'prompt' (re-grant offered) instead of blocking every caller.
 var LF_PERMISSION_QUERY_TIMEOUT_MS = 3000;
-function _lfQueryPermissionTimed(handle, mode) {
+// onTimeout: state reported on timeout (default 'prompt').
+function _lfQueryPermissionTimed(handle, mode, onTimeout) {
     return new Promise(function(resolve, reject) {
-        var done = false;
-        var timer = setTimeout(function() { if (!done) { done = true; resolve('prompt'); } }, LF_PERMISSION_QUERY_TIMEOUT_MS);
-        Promise.resolve().then(function() { return handle.queryPermission(mode); }).then(function(v) {
+        var done = false, q;
+        var timer = setTimeout(function() { if (!done) { done = true; resolve(onTimeout || 'prompt'); } }, _lfDeps.permissionTimeoutMs || LF_PERMISSION_QUERY_TIMEOUT_MS);
+        try { q = Promise.resolve(handle.queryPermission(mode)); } catch (e) { q = Promise.reject(e); }
+        q.then(function(v) {
             if (!done) { done = true; clearTimeout(timer); resolve(v); }
         }, function(e) {
             if (!done) { done = true; clearTimeout(timer); reject(e); }
@@ -314,10 +317,46 @@ async function _lfPermissionOf(handle, access, interactive, mode) {
     mode = { mode: (mode === 'read' || mode === 'readwrite') ? mode : _lfMode(access) };
     var p;
     try { p = await _lfQueryPermissionTimed(handle, mode); } catch (e) { if (interactive === 'strict' && lfInServiceWorker() && lfIsApiUnavailableError(e)) throw e; p = 'denied'; }
-    if (p === 'prompt' && interactive === true && typeof handle.requestPermission === 'function') {
-        try { p = await handle.requestPermission(mode); } catch (e) { p = 'denied'; }
-    }
     return p;
+}
+// Interactive re-grant. requestPermission is called SYNCHRONOUSLY (nothing awaited first: a hung
+// query used to eat the click's user activation); an already granted handle resolves 'granted'.
+// A passive query runs alongside as a probe: it needs no user, so a probe that never answers marks
+// the handle 'unresponsive', while an answered probe with a pending request is a user still
+// reading the browser prompt (kept waiting, up to LF_PERMISSION_REQUEST_CAP_MS, then 'prompt').
+// 'granted' is only reported when a query answers too: otherwise every later passive check (this
+// page and the service worker) would time out and the folder would still read as not granted.
+// Rejects with the browser's error when the request itself fails on a responsive handle.
+// opts.onLate(state): the request settled after this promise did.
+var LF_UNRESPONSIVE = 'unresponsive';
+var LF_PERMISSION_REQUEST_CAP_MS = 120000;
+function _lfRequestPermission(handle, access, opts) {
+    if (!handle || typeof handle.queryPermission !== 'function') return Promise.resolve('none');
+    if (typeof handle.requestPermission !== 'function') return _lfPermissionOf(handle, access, false);
+    var mode = { mode: _lfMode(access) }, request;
+    function query() { return _lfQueryPermissionTimed(handle, mode, LF_UNRESPONSIVE).catch(function() { return 'denied'; }); }
+    var probe = query();
+    try { request = Promise.resolve(handle.requestPermission(mode)); } catch (e) { request = Promise.reject(e); }
+    return new Promise(function(resolve, reject) {
+        var done = false, answered = false;
+        function finish(fn, v) { if (!done) { done = true; clearTimeout(cap); fn(v); } }
+        var cap = setTimeout(function() { finish(resolve, 'prompt'); }, _lfDeps.permissionRequestCapMs || LF_PERMISSION_REQUEST_CAP_MS);
+        probe.then(function(q) { if (q === LF_UNRESPONSIVE && !answered) finish(resolve, LF_UNRESPONSIVE); });
+        request.then(function(state) {
+            answered = true;
+            if (done) { if (opts && opts.onLate) opts.onLate(state); return; }
+            if (state !== 'granted') return finish(resolve, state);
+            probe.then(function(q) { return q === LF_UNRESPONSIVE ? query() : q; }).then(function(q) {
+                finish(resolve, q === LF_UNRESPONSIVE ? LF_UNRESPONSIVE : 'granted');
+            });
+        }, function(err) {
+            answered = true;
+            probe.then(function(q) {
+                if (q === 'granted' || q === LF_UNRESPONSIVE) finish(resolve, q);
+                else finish(reject, err);
+            });
+        });
+    });
 }
 function _lfVirtualEntry() {
     return { id: LOCAL_FOLDER_VIRTUAL_ID, label: LOCAL_FOLDER_VIRTUAL_LABEL, access: 'readwrite', kind: 'virtual', name: LOCAL_FOLDER_OPFS_DIR, permission: 'granted', addedAt: 0 };
@@ -362,7 +401,8 @@ async function addLocalFolder(handle, opts) {
     if (persistErr) { pub.persisted = false; pub.persistError = (persistErr && persistErr.message) || String(persistErr); }
     return pub;
 }
-async function updateLocalFolder(id, patch) {
+// opts.permission === false skips the passive query (up to 3 s on a hung handle).
+async function updateLocalFolder(id, patch, opts) {
     if (id === LOCAL_FOLDER_VIRTUAL_ID) throw _lfErr('The built-in Agent Files folder cannot be changed', 'VIRTUAL_READONLY_CONFIG');
     patch = patch || {};
     var rows = await _lfReadRow();
@@ -373,7 +413,7 @@ async function updateLocalFolder(id, patch) {
     if (patch.label != null && String(patch.label).trim()) e.label = String(patch.label).trim();
     if (_lfIsSession(id)) _lfSessionEntries[id] = e; // never persisted: stays in memory
     else await _lfPutEntry(e);
-    return _lfPublic(e, await _lfPermissionOf(e.handle, e.access, false));
+    return _lfPublic(e, opts && opts.permission === false ? null : await _lfPermissionOf(e.handle, e.access, false));
 }
 function setLocalFolderAccess(id, access) { return updateLocalFolder(id, { access: access }); }
 async function removeLocalFolder(id) {
@@ -399,24 +439,58 @@ async function localFolderPermissionState(id) {
     return r ? _lfPermissionOf(r.handle, r.access, false) : 'none';
 }
 // Page only, inside a user-gesture continuation.
-async function regrantLocalFolder(id) {
+async function regrantLocalFolder(id, opts) {
     if (!id || id === LOCAL_FOLDER_VIRTUAL_ID) return 'granted';
     var r = await _lfFindRow(id);
     if (!r) throw _lfErr('Unknown folder "' + id + '"', 'NOT_FOUND');
-    return _lfPermissionOf(r.handle, r.access, true);
+    return _lfRequestPermission(r.handle, r.access, opts);
+}
+// Opens the directory picker SYNCHRONOUSLY. Cancel → null; other errors propagate.
+async function _lfPickHandle(access) {
+    var picker = _lfDeps.showDirectoryPicker || (typeof window !== 'undefined' && window.showDirectoryPicker && window.showDirectoryPicker.bind(window));
+    if (!picker) throw _lfErr('showDirectoryPicker is not available in this context (open the side panel)', 'NO_PICKER');
+    try { return await picker({ id: 'appagent-connected-folder', mode: _lfMode(access) }); }
+    catch (e) {
+        if (e && e.name === 'AbortError') return null;
+        throw e;
+    }
+}
+// Recovery for an unresponsive handle: the user picks the folder again and the new handle
+// replaces the stored one on the SAME entry (id, label, access and addedAt kept). Page only,
+// inside a user gesture. Cancel → null, nothing changed.
+// opts: access = the entry's access (picker mode; known by the caller, since reading the registry
+// first would delay the picker); confirmMismatch({picked, folder}) -> bool decides whether a
+// different folder may be used (absent or false = nothing changed).
+async function repickLocalFolder(id, opts) {
+    opts = opts || {};
+    if (!id || id === LOCAL_FOLDER_VIRTUAL_ID) throw _lfErr('The built-in Agent Files folder cannot be changed', 'VIRTUAL_READONLY_CONFIG');
+    var handle = await _lfPickHandle(opts.access);
+    if (!handle) return null;
+    function find(rows) {
+        var r = rows.find(function(x) { return x.id === id; });
+        if (!r) throw _lfErr('Unknown folder "' + id + '"', 'NOT_FOUND');
+        return r;
+    }
+    var row = find(await _lfReadRow()), oldName = (row.handle && row.handle.name) || row.label;
+    // isSameEntry may hang on the dead handle: no answer = compare the names only.
+    var same = null;
+    if (row.handle && typeof row.handle.isSameEntry === 'function') {
+        try { same = await _lfTimed(row.handle.isSameEntry(handle), 1000, 'isSameEntry'); } catch (e) { same = null; }
+    }
+    if (same === false || (same !== true && handle.name !== oldName)) {
+        if (!opts.confirmMismatch || !await opts.confirmMismatch({ picked: handle.name, folder: oldName })) return null;
+        row = find(await _lfReadRow()); // may have been renamed or removed while the dialog was open
+    }
+    var entry = Object.assign({}, row, { handle: handle });
+    if (_lfIsSession(id)) _lfSessionEntries[id] = entry;
+    else await _lfPutEntry(entry);
+    return _lfPublic(entry, await _lfPermissionOf(handle, entry.access, false));
 }
 // Page only, inside a user gesture. Cancel → null; other errors propagate.
 async function pickLocalFolder(access, label) {
     access = _lfValidAccess(access || 'read');
-    var picker = _lfDeps.showDirectoryPicker || (typeof window !== 'undefined' && window.showDirectoryPicker && window.showDirectoryPicker.bind(window));
-    if (!picker) throw _lfErr('showDirectoryPicker is not available in this context (open the side panel)', 'NO_PICKER');
-    var handle;
-    try {
-        handle = await picker({ id: 'appagent-connected-folder', mode: _lfMode(access) });
-    } catch (e) {
-        if (e && e.name === 'AbortError') return null;
-        throw e;
-    }
+    var handle = await _lfPickHandle(access);
+    if (!handle) return null;
     return addLocalFolder(handle, { access: access, label: label });
 }
 
@@ -557,7 +631,7 @@ async function lfListDir(folder, path, opts) {
     opts = opts || {};
     var f = await lfResolveFolder(folder);
     var base = lfNormalizePath(path);
-    var max = Math.min(opts.limit || LF_LIMITS.lsMax, LF_LIMITS.lsMax);
+    var max = opts.all ? Infinity : Math.min(opts.limit || LF_LIMITS.lsMax, LF_LIMITS.lsMax);
     var out = [], truncated = false;
     async function walk(dir, prefix, depth) {
         var kids = await _lfChildren(dir);
@@ -655,8 +729,49 @@ async function lfDeleteEntry(folder, path, recursive) {
     var parent = await _lfDirAt(f.root, segs.slice(0, -1), false);
     try { await parent.removeEntry(segs[segs.length - 1], { recursive: !!recursive }); }
     catch (e) { throw _lfErr('Delete failed for ' + segs.join('/') + ': ' + (e && e.message || e) + (recursive ? '' : ' (non-empty directory? pass recursive:true)'), (e && e.name === 'NotFoundError') ? 'NOT_FOUND' : 'DELETE_FAILED'); }
+    if (lfIsVirtualFolderRef(folder)) { try { await lfUnflag(segs.join('/')); } catch (_) { /* expires on its own */ } }
     await agentSkillsChanged(folder, segs);
     return true;
+}
+// ─── Agent Files flags: files the agent asked the user to look at ───
+// chrome.storage.local (shared by the service worker and the panels):
+// agentFileFlags = { path: flaggedAt ms }. Every update also drops expired or undated flags.
+var LF_FLAGS_KEY = 'agentFileFlags';
+var LF_FLAG_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+function lfPruneFlags(flags, now) {
+    var out = {};
+    Object.keys(flags || {}).forEach(function(p) {
+        var ts = flags[p];
+        if (typeof ts === 'number' && ts > 0 && now - ts < LF_FLAG_MAX_AGE_MS) out[p] = ts;
+    });
+    return out;
+}
+// Read, prune, optionally mutate(flags), save when changed. Resolves to the flags map.
+function lfUpdateFlags(mutate) {
+    async function run() {
+        var store = chrome.storage.local;
+        var cur = (await store.get(LF_FLAGS_KEY))[LF_FLAGS_KEY] || {};
+        var next = lfPruneFlags(cur, Date.now());
+        if (mutate) mutate(next);
+        if (JSON.stringify(next) !== JSON.stringify(cur)) {
+            var patch = {}; patch[LF_FLAGS_KEY] = next;
+            await store.set(patch);
+        }
+        return next;
+    }
+    // One writer at a time across the worker and every panel.
+    if (typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request) return navigator.locks.request(LF_FLAGS_KEY, run);
+    return run();
+}
+function lfFlagFile(path) {
+    return lfUpdateFlags(function(f) { f[lfNormalizePath(path)] = Date.now(); });
+}
+// Clears the flag of a file, or of everything under a folder.
+function lfUnflag(path) {
+    var p = lfNormalizePath(path);
+    return lfUpdateFlags(function(f) {
+        Object.keys(f).forEach(function(k) { if (k === p || k.indexOf(p + '/') === 0) delete f[k]; });
+    });
 }
 async function lfGrep(folder, path, pattern, opts) {
     opts = opts || {};
@@ -844,15 +959,16 @@ async function _lfRequest(args, options) {
         if (cur === 'granted') return { success: true, folder: _lfPublic(row, cur), already_granted: true };
         // requestPermission starts INSIDE the Submit click (gesture hook).
         var regrantOpts = Object.assign({}, options || {}, { onSubmitSync: function() {
-            return typeof row.handle.requestPermission === 'function' ? row.handle.requestPermission({ mode: _lfMode(row.access) }) : Promise.resolve('none');
+            return _lfRequestPermission(row.handle, row.access);
         } });
         var rr = await prompt({ title: 'Re-grant access to folder "' + row.label + '"', description: (reason ? reason + '\n\n' : '') + 'Submit, then allow access in the browser prompt.', fields: [{ name: 'confirm', type: 'boolean', label: 'Re-grant ' + (row.access === 'readwrite' ? 'read/write' : 'read-only') + ' access', value: true }] }, regrantOpts);
         var rp = { _message_persist: rr && rr._message_persist };
         if (!rr || !rr.success) return Object.assign(rp, { success: false, cancelled: true, error: 'User cancelled' });
-        var st;
-        if (rr.gesture) { try { st = await rr.gesture; } catch (e) { st = 'denied'; } }
-        else st = await _lfPermissionOf(row.handle, row.access, true);
-        if (st !== 'granted') return Object.assign(rp, { success: false, permission: st, folder: _lfPublic(row, st), error: 'Access was not granted (' + st + ') — the user can re-grant it from its card on the Documents page.' });
+        var st, why = '';
+        try { st = await (rr.gesture || _lfRequestPermission(row.handle, row.access)); }
+        catch (e) { st = 'denied'; why = ': ' + String((e && e.message) || e); }
+        if (st === LF_UNRESPONSIVE) return Object.assign(rp, { success: false, permission: st, folder: _lfPublic(row, st), error: 'The browser does not respond for this folder, so its access cannot be re-granted. Ask the user to open it on the Documents page, click Re-grant, then "Choose folder again" (the folder id stays the same).' });
+        if (st !== 'granted') return Object.assign(rp, { success: false, permission: st, folder: _lfPublic(row, st), error: 'Access was not granted (' + st + why + ') — the user can re-grant it from its card on the Documents page.' });
         return Object.assign(rp, { success: st === 'granted', permission: st, folder: _lfPublic(row, st) });
     }
     var access = args.access === 'readwrite' ? 'readwrite' : 'read';
@@ -902,9 +1018,10 @@ function lfIsProgrammaticCaller(options) { return !!(options && (options.fromSan
 function lfIsVirtualFolderRef(ref) {
     return ref == null || ref === '' || ref === LOCAL_FOLDER_VIRTUAL_ID || (typeof ref === 'string' && ref.toLowerCase() === LOCAL_FOLDER_VIRTUAL_LABEL.toLowerCase());
 }
-// SHARE: an Agent Files file -> a folder-pointer file_id + get_file's download
-// card (tools/040-file-store.js executeGetFile download mode), so the user gets
-// a Download button in chat. card:false returns the link fields only.
+// SHARE: an Agent Files file -> a folder-pointer file_id + the display 'file'
+// card (via tools/040-file-store.js executeGetFile download mode), so the user
+// gets a Download button in chat. card:false returns the link fields only;
+// resolveDisplayFiles (tools/090) uses it, so display never recurses into share.
 // file-download.html resolves the pointer straight from OPFS.
 // Stable file_id per Agent Files path (same /file_\d+_\d+/ shape as newFileId,
 // which can never produce it: its 2nd part is a 13-digit Date.now()). Re-sharing
@@ -933,7 +1050,7 @@ async function lfShareFile(folder, path, opts) {
         // must land in the calling chat, never the foreground one.
         try { r = await share({ id: id, download: true }, opts.toolOptions || null, { meta: { name: st.name, mime: st.mime, size: st.size } }); }
         catch (e) { r = { success: false, error: (e && e.message) || String(e) }; }
-        if (r && r.success) { out.download_url = r.download_url; if (r.widgetId) out.widgetId = r.widgetId; }
+        if (r && r.success) { out.download_url = r.download_url; ['displayId', 'placeholder', 'card_error', '_display_persist'].forEach(function(k) { if (r[k]) out[k] = r[k]; }); }
         else out.share_error = (r && r.error) || 'download card unavailable';
     }
     if (!out.download_url) {
@@ -1021,6 +1138,10 @@ async function executeLocalFolder(args, options) {
             var bin = await lfResolveBinaryInput({ file_id: args.file_id, source: src, base64: args.base64, content: args.content }, options);
             var w = await lfWriteFileBytes(args.folder, args.path, bin.bytes, { append: !!args.append });
             var wout = Object.assign({ success: true }, w);
+            if (args.flag === true) {
+                if (!lfIsVirtualFolderRef(args.folder)) wout.flag_error = 'flag applies to Agent Files only';
+                else try { await lfFlagFile(w.path); wout.flagged = true; } catch (fe) { wout.flag_error = (fe && fe.message) || String(fe); }
+            }
             // Agent Files writes come with a download link; direct tool calls
             // also render the Download card (share:false opts out, share:true
             // opts js_eval/widget callers in). A failed share never fails the write.

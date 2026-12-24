@@ -60,7 +60,7 @@ Improves one existing skill from evidence: how it actually ran in past chats, pl
 ## Transcript access (important)
 
 - Past chats live in the extension's IndexedDB store `chats`. **Primary reader: `chat_history`** (list/search/get, read-only, works outside dev mode; caps 4KB/string, 64KB/result). Requires AppAgent PR #1201 — if the tool is absent, use the fallbacks.
-- `chat_history` defaults to approval **ask**, so each call may show one approval prompt; suggest the user set `chat_history` to Allow (Settings > Tool permissions) for the run.
+- `chat_history` reads the calling chat's own history (`chat_id: "current"` or a chat it was continued from/to) without a prompt. Everything else (other chats, `list`, `search` without `chat_id`) defaults to approval **ask**, so each call may show one approval prompt; suggest the user set `chat_history` to Allow (Settings > Tool permissions) for the run.
 - Dev-mode fallback: **`runtime_inspect`** (`db` grep/get, hidden outside the extension-dev workflow). `js_eval` cannot open the extension's IndexedDB (null-origin sandbox).
 - Last fallback: the user exports chats from the History view (per-chat Export → `{title, messages, createdAt, updatedAt, model, totalCost}` JSON, or "Download all history") into Agent Files; read them with `local_folder read`/`grep`. Never invent a transcript-reading tool.
 

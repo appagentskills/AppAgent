@@ -291,6 +291,23 @@ test('getTargetedToolPermission: iframe_tool unions every host it may hit; stric
         assert.deepStrictEqual(at[at.length-1].cache_control,{type:'ephemeral'});
         assert.strictEqual(JSON.stringify(a.m.TOOLS),before);
     });
+    test('status_message is sent first, deterministically, without touching shared definitions', async function() {
+        var f=await fixture(true),m=f.m,before=JSON.stringify(m.TOOLS);
+        var one=m.getEnabledTools('root'),two=m.getEnabledTools('root'),seen=0;
+        assert.strictEqual(JSON.stringify(one),JSON.stringify(two));
+        one.forEach(function(t){
+            var src=m.TOOLS.find(function(x){return x.function.name===t.function.name;}),p=t.function.parameters,sp=src.function.parameters;
+            if(!sp||!sp.properties||!sp.properties.status_message){assert.strictEqual(JSON.stringify(p),JSON.stringify(sp));return;}
+            seen++;
+            assert.strictEqual(Object.keys(p.properties)[0],'status_message',t.function.name);
+            assert.match(p.properties.status_message.description,/^Write this argument first\. /);
+            assert.deepStrictEqual(Object.keys(p.properties).sort(),Object.keys(sp.properties).sort());
+            assert.deepStrictEqual(p.required,sp.required);
+        });
+        assert.ok(seen>10);assert.strictEqual(JSON.stringify(m.TOOLS),before);
+        var bare={function:{name:'x',parameters:{properties:{a:{}}}}};
+        assert.strictEqual(m.putStatusMessageFirst([bare])[0],bare);
+    });
     test('session hydration cannot overwrite an in-flight user grant', async function() {
         var release;
         var f=await fixture(true,{sessionPermissions:{'root::sn:delete':'allow'},_swPermsDirty:{},chrome:{storage:{session:{get:function(){return new Promise(function(r){release=r;});}}}}});

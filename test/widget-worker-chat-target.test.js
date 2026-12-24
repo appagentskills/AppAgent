@@ -55,7 +55,7 @@ test('nested html_widget without chatId fails closed (no fallback to foreground 
     assert.deepStrictEqual(env.committed, ['fg']);
 }, { tags: ['unit'], timeout: 3000 });
 
-test('get_file download card forwards the calling chat to html_widget', async function() {
+test('get_file download card forwards the calling chat to display', async function() {
     var src = await loadFile('src/js/tools/040-file-store.js');
     var _h = src.indexOf('function fileStoreCardToolOptions(');
     var fn = src.slice(_h, src.indexOf('// =============================================', _h));
@@ -66,7 +66,7 @@ test('get_file download card forwards the calling chat to html_widget', async fu
     assert.deepStrictEqual(opts({ chatId: 'sub', toolCallId: 'tc_get' }), { chatId: 'sub', fromSandbox: true, parentToolCallId: 'tc_get' });
     assert.deepStrictEqual(opts({ chatId: 'sub', toolCallId: 'x', parentToolCallId: 'tc_eval' }).parentToolCallId, 'tc_eval');
     assert.strictEqual(opts(null).chatId, null);
-    assert.match(src, /executeTool\('html_widget', \{[^\n]*\}, undefined, fileStoreCardToolOptions\(_options\)\)/);
+    assert.strictEqual(opts({ chatId: 'sub' }).parentToolCallId, null, 'no invented slot id');
     var disp = await loadFile('src/js/tools/020-tool-execution.js');
     assert.match(disp, /return await executeGetFile\(args, options\);/);
 }, { tags: ['unit'], timeout: 3000 });
@@ -136,21 +136,40 @@ test('display: nested call without chatId fails closed; top-level keeps the fall
 test('get_file download: refused card surfaces card_error, success kept', async function() {
     var src = await loadFile('src/js/tools/040-file-store.js');
     var a = src.indexOf('async function executeGetFile('), b = src.indexOf('// =============================================', a);
-    var seen = [];
-    function mk(widgetResult) {
+    var seen = [], names = [];
+    function mk(cardResult) {
         return new Function('getFileAsync', 'executeTool', 't', 'i18nFormatNumber', 'chats', '_fileIndexColdReady', '_chatFileIdsSync',
             src.slice(a, b) + '\nreturn executeGetFile;')(
             async function(id) { return { id: id, name: 'f.bin', mime: 'application/octet-stream', data: 'data:application/octet-stream;base64,QUJD' }; },
-            async function(n, x, mi, opts) { seen.push(opts); return widgetResult; },
+            async function(n, x, mi, opts) { seen.push(opts); names.push(n + ':' + x.template); return cardResult; },
             function(s) { return s; }, function(n) { return String(n); }, {}, async function() {}, function() { return []; });
     }
-    var refused = await mk({ success: false, code: 'CHAT_UNRESOLVED', error: 'html_widget: the calling chat could not be identified' })({ id: 'file_1', download: true }, {});
+    var refused = await mk({ success: false, code: 'CHAT_UNRESOLVED', error: 'display: the calling chat could not be identified' })({ id: 'file_1', download: true }, {});
     assert.strictEqual(refused.success, true);
     assert.ok(refused.download_url);
-    assert.strictEqual(refused.widgetId, undefined);
+    assert.strictEqual(refused.displayId, undefined);
     assert.match(refused.card_error, /calling chat could not be identified/);
-    var ok = await mk({ success: true, widgetId: 'w1' })({ id: 'file_1', download: true }, { chatId: 'sub', toolCallId: 'tc_get' });
-    assert.strictEqual(ok.widgetId, 'w1');
+    var ok = await mk({ success: true, displayId: 'dsp_1', placeholder: null, files: [{ name: 'f.bin', file_id: 'file_1' }] })({ id: 'file_1', download: true }, { chatId: 'sub', toolCallId: 'tc_get' });
+    assert.strictEqual(ok.displayId, 'dsp_1');
     assert.strictEqual(ok.card_error, undefined);
-    assert.strictEqual(seen[1].chatId, 'sub');
+    assert.deepStrictEqual(seen[1], { chatId: 'sub', fromSandbox: true, parentToolCallId: 'tc_get' });
+    var bad = await mk({ success: true, displayId: 'dsp_2', placeholder: null, files: [{ name: 'f.bin', error: 'File not found' }] })({ id: 'file_1', download: true }, { chatId: 'sub', toolCallId: 'tc_get' });
+    assert.strictEqual(bad.card_error, 'File not found');
+    var noSlot = await mk({ success: true, displayId: 'dsp_3', placeholder: '<!--display:dsp_3-->' })({ id: 'file_1', download: true }, { chatId: 'sub' });
+    assert.strictEqual(noSlot.placeholder, '<!--display:dsp_3-->');
+    assert.match(noSlot.card_error, /no tool result/);
+    assert.deepStrictEqual(names, ['display:file', 'display:file', 'display:file', 'display:file'], 'display file card, never html_widget');
+}, { tags: ['unit'], timeout: 3000 });
+
+test('get_file card: only workspace pointers are snapshotted into the shared store', async function() {
+    var src = await loadFile('src/js/tools/040-file-store.js');
+    var a = src.indexOf('async function fileStoreCardFileId('), b = src.indexOf('// =============================================', a);
+    assert.ok(a > -1 && b > a, 'helper slice');
+    var idx = new Map([['ws', { type: 'workspace' }], ['shot', { type: 'chat' }]]), reg = [];
+    var f = new Function('fileIndex', 'resolveFile', 'registerFileAsync', src.slice(a, b) + '\nreturn fileStoreCardFileId;')(
+        idx, async function() { return { blob: 'B', mime: 'text/plain' }; }, async function(s) { reg.push(s); return 'file_9_9'; });
+    assert.strictEqual(await f('shot', 'a.png', 'image/png'), 'shot');
+    assert.strictEqual(await f('file_1_2', 'v.webm', 'video/webm'), 'file_1_2');
+    assert.strictEqual(await f('ws', 'a.js', 'text/javascript'), 'file_9_9');
+    assert.deepStrictEqual(reg, [{ blob: 'B', name: 'a.js', mime: 'text/javascript' }]);
 }, { tags: ['unit'], timeout: 3000 });

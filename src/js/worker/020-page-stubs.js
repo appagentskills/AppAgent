@@ -139,6 +139,8 @@ if (typeof executeManageSkill !== 'function') var executeManageSkill = async fun
 // editor/import/export paths in tools/110-smart-documents.js. The SW
 // never reaches these (they're triggered by panel button clicks).
 if (typeof escDisplay !== 'function') var escDisplay = function(s) { return String(s == null ? '' : s); };
+// displayFileBody (tools/090, page-only): sdocPreviewFile calls it only for chat file cards.
+if (typeof displayFileBody !== 'function') var displayFileBody = async function() { return ''; };
 if (typeof showNotification !== 'function') var showNotification = function() {};
 if (typeof showConfirmModal !== 'function') var showConfirmModal = async function() { return false; };
 if (typeof showModal !== 'function') var showModal = async function() { return 'cancel'; };
@@ -220,6 +222,7 @@ var hooksEnabled = (typeof hooksEnabled === 'object' && hooksEnabled) || {
     autoTldr: true,
     autoLinks: false,
     autoCaveat: true,
+    autoFollowups: true,
     autoProgress: true,
     showHookMessages: false
 };
@@ -241,6 +244,8 @@ async function loadHooksSettings() {
         if (hooksEnabled.autoLinks === undefined) hooksEnabled.autoLinks = false;
         // Migration: autoCaveat was added later — default ON for existing users.
         if (hooksEnabled.autoCaveat === undefined) hooksEnabled.autoCaveat = true;
+        // Migration: autoFollowups was added later — default ON for existing users.
+        if (hooksEnabled.autoFollowups === undefined) hooksEnabled.autoFollowups = true;
         // Migration: autoProgress was added later — default ON for existing users.
         if (hooksEnabled.autoProgress === undefined) hooksEnabled.autoProgress = true;
     }
@@ -369,7 +374,7 @@ async function loadToolPermissionsInWorker() {
 // replies return false and skip the hook. Fail-OPEN (true) when the span
 // cannot be computed so the hook behaves exactly as before.
 var HOOK_TLDR_MIN_CHARS = 600;
-var _hkTldrSkipTools = { set_chat_title: true, set_tldr: true, set_links: true, set_caveat: true, update_action_state: true };
+var _hkTldrSkipTools = { set_chat_title: true, set_tldr: true, set_links: true, set_caveat: true, set_followups: true, update_action_state: true };
 function _hkTurnNeedsTldr(chat, anchorUserIdx, target) {
     var span = (typeof findHookAnswerSpan === 'function') ? findHookAnswerSpan(chat, anchorUserIdx) : null;
     if (!span || !target) return true;
@@ -559,6 +564,21 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
         }
     }
 
+    // Follow-up buttons (OPTIONAL, piggyback-only like the caveat): never forces
+    // a run and is never retried when the model skips it.
+    var followupsEligible = false;
+    if (hooksEnabled.autoFollowups && !chat.isBackground) {
+        var followupsTarget = findHookAnswerTarget(chat, _hkAnchor);
+        if (followupsTarget && !followupsTarget.followups && relocateAnswerCard(chat, 'followups', _hkAnchor)) {
+            if (typeof saveChatsToStorage === 'function') saveChatsToStorage();
+            if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
+                AgentEvents.emit('followupsChanged', { chatId: chatId, followups: followupsTarget.followups });
+            }
+        } else if (followupsTarget && !followupsTarget.followups) {
+            followupsEligible = true;
+        }
+    }
+
     // Chat-progress hook (OPTIONAL): ask the model to finalize the progress
     // card by calling the EXISTING update_action_state tool with a terminal
     // display state (finished / pr_opened / finished_with_caveat / error).
@@ -647,7 +667,7 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
     // below all agree. Mirrors the push-time conditions minus tasks.length.
     var progressWillPush = progressEligible;
 
-    // Caveat is piggyback-only: it must NEVER force a run on its own, so it is
+    // Caveat and follow-ups are piggyback-only: they must NEVER force a run, so each is
     // deliberately excluded from this early-return guard. Progress CAN force a
     // run standalone (progressWillPush) — but it is still delivered inside the
     // same single combined hook message as any other pending hook tasks, never
@@ -670,6 +690,12 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
         caveatPushed = true;
         caveatTaskNum = tasks.length;
     }
+    // The guard above already proved a run is happening for another task.
+    var followupsTaskNum = 0;
+    if (followupsEligible) {
+        tasks.push('suggest 1 to 4 follow-up prompts using the set_followups tool — set_followups({followups: ["...", ...]}) — each a useful next step specific to your answer, written in the user\'s voice as their next message to you, short enough for a button (ideally under 60 characters, max 80); if no useful next step exists, don\'t call set_followups');
+        followupsTaskNum = tasks.length;
+    }
     var progressPushed = false;
     var progressTaskNum = 0;
     if (progressWillPush) {
@@ -690,6 +716,9 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
             // the progress task may have been pushed after it.
             instruction += ' (Item ' + caveatTaskNum + ' — set_caveat — is optional: call it only if your answer has a genuine must-read warning; if not, skip it and just call the other tool(s).)';
         }
+        if (followupsTaskNum) {
+            instruction += ' (Item ' + followupsTaskNum + ' — set_followups — is optional too: skip it only if no useful next step exists.)';
+        }
         if (progressPushed) {
             instruction += ' (Item ' + progressTaskNum + ' — update_action_state — is also conditional: skip it only when no substantive work was done this turn.)';
         }
@@ -698,7 +727,7 @@ function executeAfterResponseHooks(chatId, anchorUserIdx) {
     _privateHookAnswers.add(answer);
     return _runPrivateAnswerHook(chatId, chat, answer, _hkAnchor, instruction, {
         set_chat_title: needsTitle, set_tldr: needsTldr, set_links: needsLinks,
-        set_caveat: caveatPushed, update_action_state: progressPushed
+        set_caveat: caveatPushed, set_followups: !!followupsTaskNum, update_action_state: progressPushed
     }).catch(function(err) { _privateHookStats.failures++; console.warn('[hooks] private request failed', err instanceof ReferenceError ? 'missing dependency' : 'request or dispatch'); });
 }
 
@@ -794,6 +823,7 @@ async function _dispatchPrivateAnswerHook(id, chat, answer, anchor, instruction,
                     case 'set_tldr': if (!answer.tldr) result = executeSetTldr(args, options); break;
                     case 'set_links': if (!answer.links) result = executeSetLinks(args, options); break;
                     case 'set_caveat': if (!answer.caveat) result = executeSetCaveat(args, options); break;
+                    case 'set_followups': if (!answer.followups) result = executeSetFollowups(args, options); break;
                     case 'update_action_state':
                         // Reject both an existing later turn and growth during streaming.
                         if (sameTurnTail() && !runningChatIds[id] &&

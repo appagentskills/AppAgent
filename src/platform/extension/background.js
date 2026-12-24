@@ -5902,6 +5902,23 @@ async function runClaudeOAuthStream(requestBody, sink, abortSignal) {
         var toolIdx = 0;
         var currentToolId = null;
         var anthropicUsage = {};
+        // Per-block UI progress only. Never mix with replay data or usage.
+        var estimatedThinking = 0, sentEstimate = 0, lastEstimateAt = -Infinity;
+        var estimateTimer = null;
+        function flushEstimate() {
+            if (estimateTimer !== null) clearTimeout(estimateTimer);
+            estimateTimer = null;
+            if (estimatedThinking === sentEstimate) return;
+            lastEstimateAt = Date.now();
+            sentEstimate = estimatedThinking;
+            sink({ type: 'thinkingProgress', total: estimatedThinking });
+        }
+        function clearEstimate() {
+            flushEstimate();
+            if (estimatedThinking) sink({ type: 'thinkingProgress', total: 0 });
+            estimatedThinking = sentEstimate = 0;
+            lastEstimateAt = -Infinity;
+        }
         var _inputTxCompact = null; // message_start input_transformations -> final usage chunk
         var model = anthropicBody.model;
 
@@ -5931,6 +5948,22 @@ async function runClaudeOAuthStream(requestBody, sink, abortSignal) {
                 }
                 if (!eventType || !eventData) continue;
 
+                if (eventType === 'content_block_start' || eventType === 'content_block_stop') clearEstimate();
+                if (eventType === 'content_block_delta' && eventData.delta?.type === 'thinking_delta') {
+                    var estimateDelta = eventData.delta;
+                    if (Number.isSafeInteger(estimateDelta.estimated_tokens) && estimateDelta.estimated_tokens > 0) {
+                        estimatedThinking += estimateDelta.estimated_tokens;
+                        var remaining = 150 - (Date.now() - lastEstimateAt);
+                        if (remaining <= 0) flushEstimate();
+                        else if (estimateTimer === null) {
+                            // Paint coalesced deltas even when the next read stalls mid-thought.
+                            estimateTimer = setTimeout(function() {
+                                try { if (!aborted) flushEstimate(); } catch (ignored) {}
+                            }, remaining);
+                        }
+                    }
+                    if (!estimateDelta.thinking) continue;
+                }
                 var ts = Math.floor(Date.now() / 1000);
 
                 if (eventType === 'message_start' && eventData.message) {
@@ -6005,7 +6038,7 @@ async function runClaudeOAuthStream(requestBody, sink, abortSignal) {
                     }
                     else if (block.type === 'redacted_thinking') {
                         // Safety-redacted reasoning: the whole block arrives on
-                        // content_block_start (opaque `data`, no deltas follow).
+                        // content_block_start (opaque `data`, only estimates may follow).
                         // Forward it into the same reasoning_details store as
                         // thinking blocks (page side merges by index and keeps
                         // `type`/`data` — 010-llm-streaming.js) so
@@ -6109,12 +6142,14 @@ async function runClaudeOAuthStream(requestBody, sink, abortSignal) {
             }
         }
 
+        clearEstimate();
         clearInterval(streamKeepAlive); streamKeepAlive = null;
         sink({ type: 'sse', data: 'data: [DONE]\n\n' });
         sink({ type: 'done' });
 
     } catch(e) {
         clearInterval(streamKeepAlive); streamKeepAlive = null;
+        try { if (estimatedThinking) sink({ type: 'thinkingProgress', total: 0 }); } catch (ignored) {}
         // PR#874 follow-up (P3): an aborted fetch()/reader.read() is a clean
         // end-of-stream, not an error — emit the same envelopes as the
         // loop-head `aborted` guard (SSE [DONE] first, then done).
@@ -6126,6 +6161,7 @@ async function runClaudeOAuthStream(requestBody, sink, abortSignal) {
         try { sink({ type: 'error', error: e.message }); } catch(e2) {}
         try { sink({ type: 'done' }); } catch(e2) {}
     } finally {
+        if (estimateTimer != null) clearTimeout(estimateTimer);
         // Release the stream slot (if held) and wake parked siblings. Fires
         // on clean finish, stream error, AND abort — every exit path.
         if (_slotHeld) { _slotHeld = false; _claudeStreamEnded(); }
@@ -8390,6 +8426,8 @@ var LEGACY_EFFORT_BUDGET_TOKENS = { low: 4096, medium: 16000, high: 32000, xhigh
 function getAnthropicBetas(model) {
     var betas = ANTHROPIC_BASE_BETAS.slice();
     if (isThinkingBindingModel(model)) betas = betas.concat(ANTHROPIC_THINKING_BINDING_BETAS);
+    // Only these models provide estimates with our summarized display.
+    if (isClaude56Plus(model)) betas.push('thinking-token-count-2026-05-13');
     return betas.join(',');
 }
 

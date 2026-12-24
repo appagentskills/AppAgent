@@ -22,15 +22,96 @@ describe('documents page group-by helpers', function() {
         { name: 'delta', date: 0, folder: '' }
     ];
 
-    test('alpha and date give one flat group', async function() {
+    test('alpha gives one flat group; date gives time sections', async function() {
         var m = (await load()).m;
         var a = m.sdocGroupItems(ITEMS, 'alpha', NOW);
         assert.strictEqual(a.length, 1);
         assert.deepStrictEqual(names(a[0]), ['Alpha', 'beta', 'delta', 'gamma']);
         var d = m.sdocGroupItems(ITEMS, 'date', NOW);
-        assert.deepStrictEqual(names(d[0]), ['beta', 'Alpha', 'gamma', 'delta'], 'newest first, undated last');
+        assert.deepStrictEqual(d.map(function(g) { return g.label + ':' + names(g).join(); }), ['Today:beta', 'This Week:Alpha', 'Older:gamma', 'Undated:delta'], 'This Month is empty, so hidden');
         assert.strictEqual(m.sdocGroupItems(ITEMS, 'bogus', NOW)[0].items[0].name, 'beta', 'unknown mode falls back to date');
     }, { tags: ['unit'], timeout: 5000 });
+
+    test('date sections: boundaries, order, newest first, empty ones hidden', async function() {
+        var m = (await load()).m;
+        // Thu 17 Dec 2026: week starts Mon 14, month starts Tue 1 (local time).
+        var now = new Date(2026, 11, 17, 15).getTime();
+        function at(mo, d, h, ms) { return new Date(2026, mo, d, h || 0, 0, 0, ms || 0).getTime(); }
+        function run(list, n) { return m.sdocGroupItems(list, 'date', n || now).map(function(g) { return g.label + ':' + names(g).join(); }); }
+        assert.deepStrictEqual(run([
+            { name: 'older', date: at(11, 1) - 1 }, { name: 'month0', date: at(11, 1) }, { name: 'month1', date: at(11, 14) - 1 },
+            { name: 'week0', date: at(11, 14) }, { name: 'week1', date: at(11, 17) - 1 }, { name: 'today0', date: at(11, 17) }, { name: 'today1', date: now }
+        ]), ['Today:today1,today0', 'This Week:week1,week0', 'This Month:month1,month0', 'Older:older']);
+        assert.deepStrictEqual(run([{ name: 'w', date: at(11, 15) }]), ['This Week:w'], 'no empty Today');
+        assert.deepStrictEqual(run([]), []);
+        // Week spanning two months: Mon 30 Nov belongs to the week of Wed 2 Dec.
+        assert.deepStrictEqual(run([{ name: 'x', date: at(10, 30) }], at(11, 2, 9)), ['This Week:x']);
+    }, { tags: ['unit'], timeout: 5000 });
+
+    test('every option changes the Agent Files view, folders included', async function() {
+        var e = await load(), m = e.m, now = Date.now();
+        var src = { id: 'lf:virtual', type: 'virtual', folderId: 'virtual', label: 'Agent Files', permission: 'granted' };
+        var tree = [
+            { name: 'aaa', path: 'aaa', kind: 'directory' }, { name: 'old.txt', path: 'aaa/old.txt', kind: 'file', lastModified: now - 400 * D },
+            { name: 'zzz', path: 'zzz', kind: 'directory' }, { name: 'new.txt', path: 'zzz/new.txt', kind: 'file', lastModified: now },
+            { name: 'root.txt', path: 'root.txt', kind: 'file', lastModified: now - 200 * D }
+        ];
+        m.sdocSrcState.sources = [src]; m.sdocSrcState.sel = src.id; m.sdocSrcState.path = '';
+        m.sdocSrcState.listings = { 'lf:virtual#**': { entries: tree }, 'lf:virtual#': { entries: tree.filter(function(x) { return x.path.indexOf('/') < 0; }) } };
+        function view(mode) {
+            e.stored.documentsPageGroupBy = mode;
+            var el = document.createElement('div');
+            m.sdocRenderFileSection(el, src.id, '', [], '');
+            return Array.from(el.querySelectorAll('.sdoc-group-label, .sdoc-file-item')).map(function(n) { return n.getAttribute('data-path') || '#' + n.textContent; });
+        }
+        var date = view('date'), day = view('day'), week = view('week');
+        assert.deepStrictEqual(date, ['#Today', 'zzz', '#Older', 'root.txt', 'aaa'], 'folders dated by their newest file');
+        assert.deepStrictEqual(day.slice(0, 2), ['#Today', 'zzz']); assert.strictEqual(day.length, 6);
+        assert.deepStrictEqual(week.slice(0, 2), ['#This Week', 'zzz']); assert.strictEqual(week.length, 6);
+        assert.deepStrictEqual(view('alpha'), ['aaa', 'zzz', 'root.txt']);
+        assert.strictEqual(view('git')[0], '#Not in a repository');
+        assert.deepStrictEqual(view('folder'), ['#Agent Files', 'root.txt', '#Agent Files / aaa', 'aaa/old.txt', '#Agent Files / zzz', 'zzz/new.txt']);
+        // Inside a sub-folder only its own content is listed.
+        m.sdocSrcState.path = 'zzz';
+        assert.deepStrictEqual(view('date'), ['#Today', 'zzz/new.txt']);
+    }, { tags: ['unit'], timeout: 10000 });
+
+    test('skipped folders (node_modules, .git) keep their row and list their content', async function() {
+        // Real lfListDir over a fake OPFS: its whole-tree walk never enters these folders.
+        function dir(name, kids) {
+            return { kind: 'directory', name: name, values: async function*() { for (var k of kids) yield k; },
+                getDirectoryHandle: async function(n) { return kids.filter(function(k) { return k.name === n; })[0]; } };
+        }
+        function file(name) { return { kind: 'file', name: name, getFile: async function() { return { size: 1, lastModified: Date.now() }; } }; }
+        var root = dir('agent-files', [
+            dir('node_modules', [file('pkg.json'), dir('lib', [file('x.js')])]),
+            dir('app', [file('main.js'), dir('.git', [file('HEAD')])]),
+            dir('plain', []), file('root.txt')
+        ]);
+        var U = await runFile('test/ui-helpers.js', { workspace: args.workspace }, args.workspace), mode = '';
+        var m = await U.loadUi(['src/js/core/060-ui-constants.js', 'src/js/ui/120-ui-utils.js', 'src/js/tools/170-local-folders.js', 'src/js/tools/110-smart-documents.js'], { lenient: true, allowUnstubbed: ['chrome', 'module', 'history'], globals: {
+            chats: {}, currentChatId: 'c1', currentView: 'chat',
+            escDisplay: function(s) { return String(s); }, escapeHtml: function(s) { return String(s); },
+            appStorage: { getItem: function(k) { return k === 'documentsPageGroupBy' ? mode : null; }, setItem: function() {} }
+        } });
+        m.lfSetDeps({ getOpfsRoot: async function() { return dir('', [root]); } });
+        var src = { id: 'lf:virtual', type: 'virtual', folderId: 'virtual', label: 'Agent Files', permission: 'granted' };
+        m.sdocSrcState.sources = [src]; m.sdocSrcState.sel = src.id;
+        async function paths(md, path) {
+            mode = md; m.sdocSrcState.path = path;
+            var res = m.sdocCollectFileRows(src.id, '');
+            for (var i = 0; i < 50 && res.pending; i++) { await U.flush(); res = m.sdocCollectFileRows(src.id, ''); }
+            assert.deepStrictEqual([res.pending, res.errors], [false, []], md + ' ' + path);
+            return res.rows.map(function(r) { return r.entry.path; }).sort();
+        }
+        for (var md of ['date', 'day', 'week', 'folder']) {
+            assert.deepStrictEqual(await paths(md, 'node_modules'), ['node_modules/lib', 'node_modules/pkg.json'], md);
+            assert.deepStrictEqual(await paths(md, 'node_modules/lib'), ['node_modules/lib/x.js'], md + ', inside');
+            assert.deepStrictEqual(await paths(md, 'app/.git'), ['app/.git/HEAD'], md + ', nested');
+        }
+        assert.deepStrictEqual(await paths('date', ''), ['app', 'node_modules', 'plain', 'root.txt']);
+        assert.deepStrictEqual(await paths('folder', ''), ['app/.git', 'app/main.js', 'node_modules', 'root.txt'], 'only skipped folders are rows');
+    }, { tags: ['unit'], timeout: 10000 });
 
     test('day and week buckets, Undated last', async function() {
         var m = (await load()).m;

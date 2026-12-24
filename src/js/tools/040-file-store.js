@@ -405,7 +405,7 @@ async function executeGetFile(args, _options, _internal) {
         return { success: false, error: 'File not found: ' + id + '. Available file IDs: ' + available.join(', ') };
     }
 
-    // Download-only mode: return metadata + auto-render a download card widget
+    // Download-only mode: return metadata + render the display 'file' download card
     if (args.download) {
         var size = 0;
         if (typeof file.size === 'number' && file.size > 0) size = file.size;
@@ -423,67 +423,17 @@ async function executeGetFile(args, _options, _internal) {
             downloadUrl = chrome.runtime.getURL(downloadUrl);
         }
 
-        // Auto-create a download card widget so the user gets a clickable download button
-        var _dlIcon = '\uD83D\uDCC1';
-        var _dlMime = file.mime || '';
-        if (_dlMime.indexOf('image/') === 0) _dlIcon = '\uD83D\uDDBC\uFE0F';
-        else if (_dlMime === 'application/pdf') _dlIcon = '\uD83D\uDCC4';
-        else if (_dlMime.indexOf('text/') === 0) _dlIcon = '\uD83D\uDCDD';
-        else if (_dlMime.indexOf('video/') === 0) _dlIcon = '\uD83C\uDFAC';
-        else if (_dlMime.indexOf('audio/') === 0) _dlIcon = '\uD83C\uDFB5';
-        // i18n: the card is a sandboxed widget with no t(), so its UI text is
-        // translated here and HTML-escaped (same chain as _dlNameEsc); the inline
-        // script reads its state labels from the button's data-* attributes.
-        var _dlEsc = function(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
-        var _dlNum = function(n, frac) { return i18nFormatNumber(n, frac ? { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false } : { useGrouping: false }); };
-        var _dlSize = size < 1024 ? t('{size} B', { size: _dlNum(size) }) : size < 1048576 ? t('{size} KB', { size: _dlNum(size / 1024, true) }) : t('{size} MB', { size: _dlNum(size / 1048576, true) });
-        var _dlNameEsc = fname.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        var _dlMimeEsc = (_dlMime || t('unknown')).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-        var _dlIdEsc = id.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/</g, '\\x3c').replace(/\n/g, '\\n');
-        var _dlFnEsc = fname.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/</g, '\\x3c').replace(/\n/g, '\\n');
-        var _dlMimeSafe = (_dlMime || 'application/octet-stream').replace(/[^a-zA-Z0-9/+.-]/g, '');
-        var _dlHtml = '<style>' +
-            'body{margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:transparent}' +
-            '.dl{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#161b22;border:1px solid #30363d;border-radius:8px}' +
-            '.dl-i{font-size:26px;line-height:1}' +
-            '.dl-f{flex:1;min-width:0}' +
-            '.dl-n{color:#c9d1d9;font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-            '.dl-m{color:#8b949e;font-size:11px;margin-top:2px}' +
-            '.dl-b{background:#238636;color:#fff;border:none;padding:6px 14px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;white-space:nowrap}' +
-            '.dl-b:hover{background:#2ea043}.dl-b:disabled{opacity:.6;cursor:default}' +
-            '</style>' +
-            '<div class="dl">' +
-            '<div class="dl-i">' + _dlIcon + '</div>' +
-            '<div class="dl-f">' +
-            '<div class="dl-n" title="' + _dlNameEsc + '">' + _dlNameEsc + '</div>' +
-            '<div class="dl-m">' + _dlMimeEsc + ' \u00B7 ' + _dlEsc(_dlSize) + '</div>' +
-            '</div>' +
-            '<button class="dl-b" data-opening="' + _dlEsc(t('Opening...')) + '" data-opened="\u2705 ' + _dlEsc(t('Opened')) + '" data-failed="\u26A0 ' + _dlEsc(t('Failed, retry')) + '" data-download="\u2B07 ' + _dlEsc(t('Download')) + '" onclick="doDownload()">\u2B07 ' + _dlEsc(t('Download')) + '</button>' +
-            '</div>' +
-            '<script>' +
-            'function doDownload(){' +
-            'var b=document.querySelector(".dl-b"),L=b.dataset||{};b.textContent=L.opening||"Opening...";b.disabled=true;' +
-            // The parent (ui/070-dashboard-ui.js) acks {type:"widgetDownloadResult",
-            // reqId,ok,error}: show the real outcome, and re-enable the button on
-            // failure or when no ack arrives within 5 s.
-            'var rq="d"+Date.now(),done=false,t;' +
-            'function fin(){done=true;clearTimeout(t);window.removeEventListener("message",onAck);}' +
-            'function onAck(e){if(done||!e.data||e.data.type!=="widgetDownloadResult"||e.data.reqId!==rq)return;fin();' +
-            'if(e.data.ok){b.textContent=L.opened||"\u2705 Opened";}else{b.textContent=L.failed||"\u26A0 Failed, retry";b.disabled=false;}}' +
-            'window.addEventListener("message",onAck);' +
-            't=setTimeout(function(){if(done)return;fin();b.textContent=L.download||"\u2B07 Download";b.disabled=false;},5000);' +
-            'window.parent.postMessage({type:"widgetDownload",reqId:rq,fileId:"' + _dlIdEsc + '",name:"' + _dlFnEsc + '"},"*");' +
-            '}' +
-            '<\/script>';
-
-        // Route via executeTool so SW context routes the widget render to a
-        // panel executor (executeHtmlWidget lives in tools/080-widget-tools.js,
-        // page-only). The worker tool-routing wrapper handles the dispatch.
-        // Pass the CALLING chat explicitly: without options the SW router and
-        // executeHtmlWidget fell back to activeStreamingChatId/currentChatId,
-        // so a sub-agent's download card (get_file download / local_folder
-        // write+share) was saved into — and split-opened in — another chat.
-        var _dlWidget = await executeTool('html_widget', { title: '\u2B07\uFE0F ' + fname, html: _dlHtml, height: 'auto', width: '320px' }, undefined, fileStoreCardToolOptions(_options));
+        // The card is the display template 'file' (tools/090), attached to the
+        // caller's tool_result slot. Routed via executeTool so the SW hands it
+        // to a panel executor (display is page-only) with the CALLING chat
+        // explicit: a sub-agent's card must never land in the foreground chat.
+        // Only the file_id travels: resolveDisplayFiles reads metadata, never
+        // the bytes of an Agent Files pointer (no 25 MB read cap here).
+        var _card;
+        try {
+            var _cardId = await fileStoreCardFileId(id, fname, file.mime);
+            _card = await executeTool('display', { template: 'file', files: [{ file_id: _cardId, name: fname }] }, undefined, fileStoreCardToolOptions(_options));
+        } catch (e) { _card = { success: false, error: (e && e.message) || String(e) }; }
 
         var _dlResult = {
             success: true,
@@ -495,11 +445,23 @@ async function executeGetFile(args, _options, _internal) {
             width: file.width || undefined,
             height: file.height || undefined
         };
-        if (_dlWidget && _dlWidget.widgetId) _dlResult.widgetId = _dlWidget.widgetId;
+        var _cardFile = _card && _card.files && _card.files[0];
+        if (_card && _card.success) {
+            _dlResult.displayId = _card.displayId;
+            // Still present only when this ran in the page (local_folder panel
+            // fallback): the SW mirrors it from the outer result.
+            if (_card._display_persist) _dlResult._display_persist = _card._display_persist;
+            // No tool_result slot to attach to (e.g. a widget's own call): the
+            // card renders only where this placeholder is written.
+            if (_card.placeholder) {
+                _dlResult.placeholder = _card.placeholder;
+                _dlResult.card_error = 'download card has no tool result to attach to; include the placeholder in the reply, or use download_url';
+            }
+            if (_cardFile && _cardFile.error) _dlResult.card_error = _cardFile.error;
+        }
         // Card refused (e.g. CHAT_UNRESOLVED) or failed: the file is still
-        // downloadable via download_url, but say why no card was rendered
-        // instead of silently omitting widgetId.
-        else _dlResult.card_error = (_dlWidget && (_dlWidget.error || _dlWidget.code)) || 'download card was not created';
+        // downloadable via download_url, but say why no card was rendered.
+        else _dlResult.card_error = (_card && (_card.error || _card.code)) || 'download card was not created';
         return _dlResult;
     }
 
@@ -594,7 +556,7 @@ async function executeGetFile(args, _options, _internal) {
 // Nested-call options for the auto download card: the caller's chat, marked
 // as a nested dispatch (fromSandbox) bound to the caller's tool_result slot.
 // No own toolCallId (the SW/page dedup would collide with the get_file call).
-// With no known chatId the card is refused by executeHtmlWidget, never guessed
+// With no known chatId the card is refused by executeDisplay, never guessed
 // (surfaced to the caller as card_error). Defined AFTER executeGetFile so the
 // test harness slice (executeGetFile .. next section banner) includes it.
 function fileStoreCardToolOptions(options) {
@@ -602,8 +564,17 @@ function fileStoreCardToolOptions(options) {
     return {
         chatId: options.chatId || null,
         fromSandbox: true,
-        parentToolCallId: options.parentToolCallId || options.toolCallId || 'file_card'
+        parentToolCallId: options.parentToolCallId || options.toolCallId || null
     };
+}
+// file_id for the card. A workspace pointer lives only in the fileIndex of the
+// realm that registered it (usually the SW), so the panel could not resolve it:
+// snapshot it into the shared store. Every other id is passed through.
+async function fileStoreCardFileId(id, name, mime) {
+    var ptr = typeof fileIndex !== 'undefined' ? fileIndex.get(id) : null;
+    if (!ptr || ptr.type !== 'workspace') return id;
+    var r = await resolveFile(id);
+    return r && r.blob ? await registerFileAsync({ blob: r.blob, name: name, mime: mime || r.mime }) : id;
 }
 
 // =============================================

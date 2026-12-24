@@ -126,6 +126,7 @@ function getToolFunctionSource(toolName) {
         'set_tldr': executeSetTldr,
         'set_links': executeSetLinks,
         'set_caveat': executeSetCaveat,
+        'set_followups': executeSetFollowups,
         'get_skill': executeGetSkill,
         'manage_skill': executeManageSkill,
         'html_widget': executeHtmlWidget
@@ -259,13 +260,13 @@ function renderSettingsPage() {
                 '<input type="checkbox" ' + (typeof isDeferredToolsActive === 'function' && isDeferredToolsActive() ? 'checked' : '') + ' onchange="toggleDeferredTools(this.checked)">' +
             '</div>' +
 
-            // P4 kill-switches (core/030-config.js P4_FLAG_DEFAULTS). Default off.
+            // P4 kill-switches (core/030-config.js P4_FLAG_DEFAULTS).
             '<div class="settings-page-row">' +
                 '<div><div class="settings-page-row-label">' + t('P4: offscreen self-heal (experimental)') + '</div><div class="settings-page-row-hint">' + t('When the offscreen sandbox document exists but its keep-alive port never connects, close and recreate it once instead of waiting minutes. Default off.') + '</div></div>' +
                 '<input type="checkbox" ' + (typeof getP4Flag === 'function' && getP4Flag('P4_OFFSCREEN_SELF_HEAL') ? 'checked' : '') + ' onchange="toggleP4Flag(\'P4_OFFSCREEN_SELF_HEAL\', this.checked)">' +
             '</div>' +
             '<div class="settings-page-row">' +
-                '<div><div class="settings-page-row-label">' + t('P4: sub-agent saturation hard-stop (experimental)') + '</div><div class="settings-page-row-hint">' + t('At ~60% context a sub-agent gets a mandatory hand-over notice; after two more turns it is auto-reported to its parent as need_input. Default off.') + '</div></div>' +
+                '<div><div class="settings-page-row-label">' + t('P4: sub-agent saturation hard-stop (experimental)') + '</div><div class="settings-page-row-hint">' + t('At 90% context a sub-agent gets one turn to hand over; if it does not report, the app stops it and reports to its parent. Default on.') + '</div></div>' +
                 '<input type="checkbox" ' + (typeof getP4Flag === 'function' && getP4Flag('P4_SUB_SATURATION_HARDSTOP') ? 'checked' : '') + ' onchange="toggleP4Flag(\'P4_SUB_SATURATION_HARDSTOP\', this.checked)">' +
             '</div>' +
             '<div class="settings-page-row">' +
@@ -295,6 +296,10 @@ function renderSettingsPage() {
             '<div class="settings-page-row">' +
                 '<div><div class="settings-page-row-label">' + t('Caveat Warning') + '</div><div class="settings-page-row-hint">' + t('Agent flags anything you must not miss (off-plan changes, assumptions, questions at the end) as a warning card. Optional per answer — only shown when there is something to flag.') + '</div></div>' +
                 '<input type="checkbox" ' + (hooksEnabled.autoCaveat ? 'checked' : '') + ' onchange="toggleHook(\'autoCaveat\')">' +
+            '</div>' +
+            '<div class="settings-page-row">' +
+                '<div><div class="settings-page-row-label">' + t('Follow-up Buttons') + '</div><div class="settings-page-row-hint">' + t('Agent suggests up to 4 next prompts as buttons below its latest answer. Click one to send it.') + '</div></div>' +
+                '<input type="checkbox" ' + (hooksEnabled.autoFollowups ? 'checked' : '') + ' onchange="toggleHook(\'autoFollowups\')">' +
             '</div>' +
             '<div class="settings-page-row">' +
                 '<div><div class="settings-page-row-label">' + t('Auto chat progress') + '</div><div class="settings-page-row-hint">' + t('Ask the agent to finalize the chat progress card after each answer with a terminal state (finished, PR opened, finished with caveat, or failed), shown as a badge on chat cards and the header pill. Skipped for purely conversational answers.') + '</div></div>' +
@@ -3346,6 +3351,8 @@ async function saveApiProviderFromModal(originalName) {
         saveProviderToStorage();
         updateModelDisplay();
     }
+    // A newly added model becomes the selected one; editing never switches.
+    if (!originalName) changeProvider(name);
     if (newKey) updateContextIndicator();
     closeApiProviderModal();
     renderLlmEndpointsList(); // S8A-04: refresh the endpoints' "N models" tags

@@ -461,7 +461,8 @@ async function saveCurrentSkill() {
         }
     }
     var skill;
-    if (currentEditingSkill && skills[currentEditingSkill]) {
+    var isNew = !(currentEditingSkill && skills[currentEditingSkill]);
+    if (!isNew) {
         skill = skills[currentEditingSkill];
         skill.name = name; skill.description = description; skill.body = body;
         skill.actions = actions;
@@ -474,9 +475,44 @@ async function saveCurrentSkill() {
         skill = { id: id, name: name, description: description, body: body, actions: actions, userModified: true, createdAt: Date.now(), updatedAt: Date.now() };
     }
     await saveSkill(skill);
-    showSnackbar(t('Skill saved'), 'success', undefined, { key: 'skill-editor' });
+    // Close before activating, so a second Save click cannot create a duplicate.
     resetSkillActionsDraft();
     closeSkillEditor();
+    // A new skill is active by default; editing one leaves its state alone.
+    var activationError = isNew ? await _activateNewSkill(skill.id) : '';
+    showSnackbar(t('Skill saved') + (activationError ? ' — ' + t('activation failed') + ': ' + activationError : ''),
+        activationError ? 'error' : 'success', undefined, { key: 'skill-editor' });
+}
+
+// Returns '' when the skill ends up active, else the reason to show to the user.
+async function _activateNewSkill(id) {
+    try {
+        var res = await activateSkill(id);
+        if (!(res && res.success) && !activeSkills[id]) return (res && res.error) || t('activation failed');
+    } catch (e) {
+        return (e && e.message) || String(e);
+    }
+    if (typeof renderAllActionPlacements === 'function') renderAllActionPlacements();
+    return '';
+}
+
+// Activate the skills an import CREATED, once every asset is committed. Overwritten
+// skills keep their state. Skills with XML stay inactive: activating uploads that XML
+// to the connected ServiceNow instance, so the user must do it. `results` is in import
+// order; when an id repeats, its last content decides. Returns text for the import toast.
+async function _activateImportedSkills(results) {
+    var fresh = Object.create(null), failed = [], manual = [], notes = '';
+    results.forEach(function(r) {
+        if ((!r.existed && !r.wasActive) || fresh[r.id]) fresh[r.id] = r;
+    });
+    for (var id in fresh) {
+        if (fresh[id].hasXml) { manual.push(id); continue; }
+        var error = await _activateNewSkill(id);
+        if (error) failed.push(id + ': ' + error);
+    }
+    if (failed.length) notes += ' — ' + t('activation failed') + ': ' + failed.join('; ');
+    if (manual.length) notes += ' — ' + t('Activate Skill') + ' (XML): ' + manual.join(', ');
+    return notes;
 }
 
 async function deleteCurrentSkill() {
@@ -899,7 +935,7 @@ async function importSkillFromFolder(dirHandle, folderName, manifest) {
         updatedAt: Date.now()
     }, staged);
     
-    return { id: id, existed: existed, wasActive: wasActive,
+    return { id: id, existed: existed, wasActive: wasActive, hasXml: staged.some(function(a) { return a.type === 'xml'; }),
         activationError: wasActive ? await _cycleImportedSkillActivation(id) : '' };
 }
 
@@ -935,7 +971,9 @@ async function importSkillsFromFolder() {
         var updated = 0;
         var errors = []; // S0B-08: real per-folder failures are collected and shown, never swallowed
         var activationErrors = [];
+        var results = [];
         var tally = function(res) {
+            results.push(res);
             imported++;
             if (res.existed) updated++; // counted only after a successful import
             if (res.activationError) activationErrors.push(res.id + ': ' + res.activationError);
@@ -993,6 +1031,7 @@ async function importSkillsFromFolder() {
                 errors.push(found[c].name + ': ' + ((e && e.message) || e));
             }
         }
+        var activationNotes = await _activateImportedSkills(results);
         
         hideOverlaySpinner();
         if (imported === 0) {
@@ -1005,7 +1044,8 @@ async function importSkillsFromFolder() {
                 : tn(imported, 'Imported {count} skill(s)', 'Imported {count} skill(s)');
             if (errors.length) msg += ' — ' + tn(errors.length, '{count} failed: {errors}', '{count} failed: {errors}', { errors: errors.join('; ') });
             if (activationErrors.length) msg += ' — ' + t('re-activation issues: {issues}', { issues: activationErrors.join('; ') });
-            showSnackbar(msg, (errors.length || activationErrors.length) ? 'warning' : 'success');
+            msg += activationNotes;
+            showSnackbar(msg, (errors.length || activationErrors.length || activationNotes) ? 'warning' : 'success');
         }
     } catch (err) {
         hideOverlaySpinner();
@@ -1068,7 +1108,7 @@ async function importSkillFromJsonObject(skillObj) {
         updatedAt: Date.now()
     }, staged);
     
-    return { id: id, existed: existed, wasActive: wasActive,
+    return { id: id, existed: existed, wasActive: wasActive, hasXml: staged.some(function(a) { return a.type === 'xml'; }),
         activationError: wasActive ? await _cycleImportedSkillActivation(id) : '' };
 }
 
@@ -1085,6 +1125,7 @@ async function importSkillsFromJsonFile() {
         var updated = 0;
         var errors = [];
         var activationErrors = [];
+        var results = [], activationNotes = '';
         var cancelled = false;
         try {
             var parsedFiles = []; // S0B-08: parse ALL files first (read-only), confirm once, then import
@@ -1126,6 +1167,7 @@ async function importSkillsFromJsonFile() {
                 try {
                     for (var i = 0; i < parsedFiles[p].skillObjs.length; i++) {
                         var res = await importSkillFromJsonObject(parsedFiles[p].skillObjs[i]);
+                        results.push(res);
                         imported++;
                         if (res && res.existed) updated++;
                         if (res && res.activationError) activationErrors.push(res.id + ': ' + res.activationError);
@@ -1134,6 +1176,7 @@ async function importSkillsFromJsonFile() {
                     errors.push(parsedFiles[p].name + ': ' + perFileErr.message);
                 }
             }
+            activationNotes = await _activateImportedSkills(results);
         } finally {
             hideOverlaySpinner();
         }
@@ -1150,7 +1193,8 @@ async function importSkillsFromJsonFile() {
                 : tn(imported, 'Imported {count} skill(s)', 'Imported {count} skill(s)');
             if (errors.length) msg += ' — ' + tn(errors.length, '{count} file(s) failed: {errors}', '{count} file(s) failed: {errors}', { errors: errors.join('; ') });
             if (activationErrors.length) msg += ' — ' + t('re-activation issues: {issues}', { issues: activationErrors.join('; ') });
-            showSnackbar(msg, (errors.length || activationErrors.length) ? 'warning' : 'success');
+            msg += activationNotes;
+            showSnackbar(msg, (errors.length || activationErrors.length || activationNotes) ? 'warning' : 'success');
         }
     };
     input.click();

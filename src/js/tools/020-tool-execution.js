@@ -310,6 +310,28 @@ function _isHandoffTurnChat(chat) {
     }
     return false;
 }
+// HANDOFF-HOLD: a sub-agent report arriving while a chat is being handed over
+// must reach the NEW chat. It stays queued (and saved) during the handoff run
+// and until the new chat is linked (continuedTo). If the handoff fails, the
+// hold ends HANDOFF_HOLD_MS after the run and the heartbeat drain delivers it
+// in the old chat. Memory only: after an SW restart there is no hold.
+var HANDOFF_HOLD_MS = 30000;
+var _handoffRunEndedAt = {}; // chatId -> end time of its last handoff run
+function isHandoffHold(chat) {
+    if (!chat || chat.isSubAgent || chat.parentChatId || chat.continuedTo || !_isHandoffTurnChat(chat)) return false;
+    if (typeof runningChatIds !== 'undefined' && runningChatIds[chat.id]) return true;
+    var endedAt = _handoffRunEndedAt[chat.id];
+    return !!endedAt && Date.now() - endedAt < HANDOFF_HOLD_MS;
+}
+// Only pure notices are held; an entry carrying user input is delivered as usual.
+function _isHeldHandoffEntry(chat, entry) {
+    if (!entry || entry.hasUserText || (entry.sendIds && entry.sendIds.length) || (entry.images && entry.images.length)) return false;
+    return isHandoffHold(chat);
+}
+function _noteHandoffRunEnd(chatId, chat) {
+    if (_isHandoffTurnChat(chat)) _handoffRunEndedAt[chatId] = Date.now();
+    else delete _handoffRunEndedAt[chatId];
+}
 function executeContinueInNewChat(args, options) {
     var chatId = options && options.chatId;
     var chat = chatId ? chats[chatId] : null;
@@ -748,6 +770,45 @@ function executeSetCaveat(args, options) {
         renderMessages();
     }
     return { success: true, message: 'Caveat set' };
+}
+
+// Normalize a set_followups payload: strings only, whitespace collapsed, empties
+// and duplicates dropped, max 4. Over-long prompts are dropped, never cut: the
+// text is sent verbatim on click, and half a prompt could mean something else.
+var FOLLOWUP_MAX_CHARS = 80;
+function sanitizeFollowups(raw) {
+    var out = [], seen = new Set();
+    for (var i = 0; i < raw.length && out.length < 4; i++) {
+        if (typeof raw[i] !== 'string') continue;
+        var text = raw[i].replace(/\s+/g, ' ').trim();
+        var key = text.toLowerCase();
+        if (!text || seen.has(key) || Array.from(text).length > FOLLOWUP_MAX_CHARS) continue;
+        seen.add(key);
+        out.push(text);
+    }
+    return out;
+}
+
+// Execute set_followups tool (autoFollowups hook). Headless — runs in the SW.
+// Attaches the prompts to the final answer; rendered by renderFollowups.
+function executeSetFollowups(args, options) {
+    if (!Array.isArray(args.followups)) return { success: false, error: 'followups (array of strings) is required' };
+    var followups = sanitizeFollowups(args.followups);
+    if (!followups.length) return { success: false, error: 'No valid follow-up: give 1-4 non-empty strings of at most ' + FOLLOWUP_MAX_CHARS + ' characters' };
+    var _sfNested = !!(options && (options.fromSandbox || options.fromWidget || options.parentToolCallId));
+    if (!(options && options.chatId) && _sfNested) return { success: false, code: 'CHAT_UNRESOLVED', error: 'set_followups: the calling chat could not be identified (nested call without chatId); refusing to guess a chat.' };
+    var targetChatId = (options && options.chatId) || activeStreamingChatId || currentChatId;
+    var chat = chats[targetChatId];
+    if (!chat || !chat.messages) return { success: false, error: _hookChatMissingError(chat) };
+    var attached = attachAnswerCard(chat, 'followups', followups, options && options.privateAnswer ? options.anchorUserIdx : undefined);
+    if (!attached.success) return attached;
+    saveChatsToStorage();
+    if (typeof AgentEvents !== 'undefined' && AgentEvents.emit) {
+        AgentEvents.emit('followupsChanged', { chatId: targetChatId, answerIndex: options && options.privateAnswer ? chat.messages.indexOf(attached.target) : undefined, anchor: options && options.anchorUserIdx, followups: followups });
+    } else if (typeof renderMessages === 'function') {
+        renderMessages();
+    }
+    return { success: true, message: 'Follow-ups set (' + followups.length + ')' };
 }
 
 // Apply search-and-replace edits to content (no line numbers needed)
@@ -1668,6 +1729,9 @@ async function _executeToolInner(name, args, messageIndex, options) {
         var callerError = _widgetEvalCallerError(options);
         if (callerError) return callerError;
     }
+    // Captured before the approval await: the foreground chat can change while a
+    // prompt is open, and chat_id "current" must mean the chat the gate checked.
+    var _chCaller = name === 'chat_history' ? resolveChatHistoryCaller(options) : null;
     var approval = await requestProgrammaticToolApproval(name, args, options);
     // Optional hook for callers that want to time EXECUTION only (the page
     // js_eval sandbox bridge below): fires once the approval verdict is in,
@@ -2988,6 +3052,9 @@ async function _executeToolInner(name, args, messageIndex, options) {
     } else if (name === 'set_caveat') {
         var _hkCold = _hookToolColdChatId(options); if (_hkCold) await _hydrateColdHookChat(_hkCold);
         return executeSetCaveat(args, options);
+    } else if (name === 'set_followups') {
+        var _hkCold = _hookToolColdChatId(options); if (_hkCold) await _hydrateColdHookChat(_hkCold);
+        return executeSetFollowups(args, options);
     } else if (name === 'cached_content_outline') {
         var _ccNested = !!(options && (options.fromSandbox || options.fromWidget || options.parentToolCallId));
         var ccoChatId = (options && options.chatId) || (_ccNested ? null : (activeStreamingChatId || currentChatId));
@@ -3074,11 +3141,12 @@ async function _executeToolInner(name, args, messageIndex, options) {
         if (typeof executeRunTests !== 'function') return _runTestsImplMissing('run_tests');
         return await executeRunTests(args, messageIndex, options);
     } else if (name === 'chat_history') {
-        // Impl: executeChatHistory in tools/165-chat-history.js (WORKER_SHARED_FILES,
-        // headless). Read-only: allowlisted stores (chats, chat_payloads) and
-        // 'readonly' transactions only. Approval ('ask' by default) already ran
-        // in _executeToolInner via requestProgrammaticToolApproval.
+        // Impl: tools/165-chat-history.js (headless, read-only). Approval already
+        // ran above (none for the caller's own history).
         if (typeof executeChatHistory !== 'function') return { success: false, error: 'chat_history is not available in this build — click Reload to rebuild.' };
+        var _chRes = resolveChatHistoryArgs(args, _chCaller);
+        if (_chRes.error) return { success: false, code: 'CHAT_UNRESOLVED', error: _chRes.error };
+        args = _chRes.args;
         return await executeChatHistory(args);
     } else if (name === 'local_folder') {
         // Impl: executeLocalFolder in tools/170-local-folders.js (WORKER_SHARED_FILES).

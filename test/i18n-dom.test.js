@@ -346,7 +346,7 @@ describe('i18n wiring: head.html first paint, core/120 boot, SW hooks', function
 // ---- #1032 deferred follow-ups (b, c, f, k, d) ----
 describe('i18n DOM layer: refreshI18nViews per-view matrix', function() {
     afterEach(function() { U.cleanupAll(); restoreHtmlAttrs(); });
-    var RENDERERS = { home: 'renderHome', 'settings-page': 'renderSettingsPage', dashboard: 'renderDashboard', skills: 'renderSkillsList',
+    var RENDERERS = { chat: 'renderMessages', home: 'renderHome', 'settings-page': 'renderSettingsPage', dashboard: 'renderDashboard', skills: 'renderSkillsList',
         docs: 'renderDocsPage', history: 'renderHistoryPage', documents: 'renderDocumentsPage' };
     var NAMES = Object.keys(RENDERERS).map(function(k) { return RENDERERS[k]; });
     async function refreshIn(view) {
@@ -368,7 +368,7 @@ describe('i18n DOM layer: refreshI18nViews per-view matrix', function() {
             assert.strictEqual(r.text, 'Nouvelle discussion', 'applyI18n ran over the mounted [data-i18n] node');
         }, { tags: ['unit'] });
     });
-    ['chat', 'widget-editor', null].forEach(function(view) {
+    ['widget-editor', null].forEach(function(view) {
         test(String(view) + ' -> no view renderer; renderChatList + applyI18n still run', async function() {
             var r = await refreshIn(view);
             assert.deepStrictEqual(r.views, [], 'no view renderer for ' + view);
@@ -377,6 +377,189 @@ describe('i18n DOM layer: refreshI18nViews per-view matrix', function() {
             assert.strictEqual(r.text, 'Nouvelle discussion');
         }, { tags: ['unit'] });
     });
+});
+
+describe('i18n DOM layer: the open chat follows a language switch', function() {
+    afterEach(function() { U.cleanupAll(); restoreHtmlAttrs(); });
+    // Real display store + generators; renderMessages is a stand-in that, like the
+    // real one, rebuilds #messages from the display store and a translated label.
+    async function openChat(displays, extra) {
+        var holder = {}, chat = { messages: [], displays: displays }, last = { chatId: 'c1', count: 3, sigs: [] };
+        function render() {
+            holder.renders = (holder.renders || 0) + 1;
+            document.getElementById('messages').innerHTML = '<b id="tool-label">' + holder.m.t('Tool result') + '</b>' +
+                Object.keys(displays).map(function(id) { return holder.m.renderDisplayPlaceholder(id); }).join('');
+        }
+        var s = await U.loadUi(['src/js/tools/090-display-templates.js', DOM_FILE], { lenient: true, allowUnstubbed: ANY_UNSTUBBED,
+            globals: Object.assign(timerGlobals(), {
+                appStorage: memStorage(), chrome: fakeChrome(), currentView: 'chat', currentChatId: 'c1', chats: { c1: chat },
+                _lastRenderState: last,
+                renderMessages: render
+            }, extra && extra(chat)) });
+        holder.m = s;
+        s.i18nSetCatalog('fr', { 'Tool result': 'Résultat', 'Download': 'Télécharger' });
+        await U.mountDom({ html: '<div id="messages"></div>' });
+        await s.i18nInit({ language: 'en' });
+        render();
+        return { m: s, chat: chat, holder: holder, last: last, render: render, html: function() { return document.getElementById('messages').innerHTML; },
+            to: async function(code) { await s.i18nInit({ language: code }); s.refreshI18nViews(); } };
+    }
+    var FILE = { template: 'file', args: { files: [{ file_id: 'f1', name: 'a.zip', size: 10 }] } };
+    var CARDS = { template: 'card_list', args: { cards: [{ title: 'A', detail: 'a' }, { title: 'B', detail: 'b' }] } };
+
+    test('tool label and cached file card switch en -> fr -> en', async function() {
+        var c = await openChat({ dsp_1: FILE });
+        assert.ok(/>Tool result</.test(c.html()) && /Download/.test(c.html()), 'starts in English');
+        await c.to('fr');
+        assert.ok(/>Résultat</.test(c.html()), 'tool label in French');
+        assert.ok(/Télécharger/.test(c.html()) && !/Download: /.test(c.html()), 'file card in French');
+        await c.to('en');
+        assert.ok(/>Tool result</.test(c.html()) && /Download: /.test(c.html()) && !/Télécharger/.test(c.html()), 'back to English');
+        assert.strictEqual(c.holder.renders, 3, 'one render per switch');
+    }, { tags: ['unit'] });
+
+    test('a generator that throws, returns nothing or is missing keeps the old HTML; others still refresh', async function() {
+        var c = await openChat({ dsp_1: FILE });
+        var bad = { template: 'boom', args: {}, html: '<i>old boom</i>' }, empty = { template: 'nil', args: {}, html: '<i>old nil</i>' }, gone = { template: 'gone', args: {}, html: '<i>old gone</i>' };
+        c.m.DISPLAY_GENERATORS.boom = function() { throw new Error('boom'); };
+        c.m.DISPLAY_GENERATORS.nil = function() { return null; };
+        var file = c.m._displayStore.dsp_1;
+        delete c.m._displayStore.dsp_1;
+        Object.assign(c.m._displayStore, { dsp_b: bad, dsp_n: empty, dsp_g: gone, dsp_1: file });
+        await c.to('fr');
+        assert.deepStrictEqual([bad.html, empty.html, gone.html], ['<i>old boom</i>', '<i>old nil</i>', '<i>old gone</i>']);
+        assert.strictEqual(Object.keys(c.m._displayStore).length, 4, 'no entry deleted');
+        assert.ok(/Télécharger/.test(file.html), 'the entry after the failures is rebuilt');
+    }, { tags: ['unit'] });
+
+    test('expanded cards stay expanded, matched by display and position', async function() {
+        var c = await openChat({ dsp_1: CARDS, dsp_2: CARDS });
+        var before = document.querySelectorAll('#messages .display-card');
+        assert.strictEqual(before.length, 4);
+        c.m.displayToggleExpand(before[3]);
+        await c.to('fr');
+        assert.ok(/>Résultat</.test(c.html()), 'the list was re-rendered');
+        var after = [].map.call(document.querySelectorAll('#messages .display-card'), function(el) { return el.classList.contains('expanded'); });
+        assert.deepStrictEqual(after, [false, false, false, true], 'only the second card of the second display');
+        assert.notStrictEqual(document.querySelectorAll('#messages .display-card')[3], before[3], 'a new node');
+    }, { tags: ['unit'] });
+
+    test('checklist ticks held only by the synced chat copy survive the rebuild', async function() {
+        var c = await openChat({ dsp_1: { template: 'checklist', args: { items: [{ label: 'x' }] } } });
+        c.chat.displays.dsp_1 = { template: 'checklist', args: { items: [{ label: 'x', checked: true }] } };
+        await c.to('fr');
+        assert.ok(/aria-checked="true"/.test(c.html()));
+    }, { tags: ['unit'] });
+
+    test('a switch made in Settings shows on the return to the chat, en -> fr -> en', async function() {
+        var pages = 0;
+        var c = await openChat({ dsp_1: FILE }, function() { return { currentView: 'settings-page', renderSettingsPage: function() { pages++; } }; });
+        assert.ok(/Download: /.test(c.html()), 'starts in English');
+        await c.to('fr');
+        assert.strictEqual(c.holder.renders, 1, 'the hidden chat is not rendered during the switch');
+        c.render(); // every return path calls renderMessages()
+        assert.ok(/>Résultat</.test(c.html()) && /Télécharger/.test(c.html()) && !/Download: /.test(c.html()), 'label and card in French');
+        assert.strictEqual(c.last.count, 0, 'the switch asked for a full rebuild');
+        c.last.count = 3;
+        await c.to('en');
+        assert.strictEqual(c.last.count, 0, 'full rebuild again');
+        c.render();
+        assert.ok(/>Tool result</.test(c.html()) && /Download: /.test(c.html()) && !/Télécharger/.test(c.html()), 'label and card back in English');
+        assert.strictEqual(pages, 2, 'Settings re-rendered once per switch');
+    }, { tags: ['unit'] });
+
+    test('two chats sharing a display id: the open chat keeps its own tick', async function() {
+        function list(checked) { return { template: 'checklist', args: { items: [{ label: 'x', checked: checked }] } }; }
+        var c = await openChat({ dsp_1: list(true) }, function(chat) { return { chats: { c0: { messages: [], displays: { dsp_1: list(false) } }, c1: chat } }; });
+        assert.ok(/aria-checked="true"/.test(c.html()), 'ticked before the switch');
+        await c.to('fr');
+        assert.ok(/aria-checked="true"/.test(c.html()) && !/aria-checked="false"/.test(c.html()), 'still ticked after it');
+    }, { tags: ['unit'] });
+});
+
+describe('i18n DOM layer: composer and sub-agent controls follow a language switch', function() {
+    afterEach(function() { U.cleanupAll(); restoreHtmlAttrs(); });
+    var FR = { 'Send a message...': 'Envoyer un message...', 'Pause': 'Suspendre', 'Resume': 'Reprendre', 'Back to parent': 'Retour au parent' };
+    var DE = { 'Send a message...': 'Nachricht senden...', 'Pause': 'Anhalten', 'Resume': 'Fortsetzen', 'Back to parent': 'Zurück zum Ursprung' };
+    // Real resetComposerPlaceholder (ui/170), syncPauseButtonUI (app/020) and updateSubAgentSelfCard (ui/175).
+    async function controls(extra) {
+        var chats = { p1: { title: 'Parent', messages: [{ role: 'sub_report', subChatId: 'c1', content: 'x' }] },
+            c1: { title: 'Child', isSubAgent: true, parentChatId: 'p1', messages: [] } };
+        var m = await U.loadUi(['src/js/core/055-emoji-shortcodes.js', 'src/js/core/060-ui-constants.js', 'src/js/app/020-api-messages.js',
+            'src/js/ui/170-chat-management.js', 'src/js/ui/175-sub-agent-ui.js', DOM_FILE], { lenient: true, allowUnstubbed: ANY_UNSTUBBED,
+            globals: Object.assign(timerGlobals(), {
+                appStorage: memStorage(), chrome: fakeChrome(), currentView: 'none', currentChatId: 'c1', chats: chats, pausedChats: {},
+                DEFAULT_COMPOSER_PLACEHOLDER: 'Send a message...', escapeHtml: function(s) { return String(s); },
+                setSetting: async function() {}, getSetting: function(k, d) { return Promise.resolve(d); },
+                renderChatList: function() {}, updateAllButtonStates: function() {}, renderAllActionPlacements: function() {}, updateModelDisplay: function() {},
+                navigator: { languages: ['en-US'], language: 'en-US' }
+            }, extra || {}) });
+        m.i18nSetCatalog('fr', FR); m.i18nSetCatalog('de', DE);
+        var dom = await U.mountDom({ html: '<textarea id="message-input" placeholder="Send a message..."></textarea><button id="pause-btn"></button>' +
+            '<div id="sub-self-parent-host" style="display:none"></div><div id="sub-self-card-host" style="display:none"></div>' });
+        await m.i18nInit({ language: 'en' });
+        m.syncPauseButtonUI('c1'); m.updateSubAgentSelfCard();
+        return { m: m, input: dom.$('#message-input'), read: function() {
+            var back = dom.$('.sub-self-parent-label');
+            return [dom.$('#message-input').placeholder, dom.$('#pause-btn').textContent.trim(), dom.$('#pause-btn').title, back ? back.textContent : null];
+        } };
+    }
+    var EN_TEXT = ['Send a message...', 'Pause', 'Pause', 'Back to parent'];
+    var FR_TEXT = ['Envoyer un message...', 'Suspendre', 'Suspendre', 'Retour au parent'];
+
+    test('placeholder, Pause and Back to parent switch en -> fr -> de -> en; the draft is kept', async function() {
+        var c = await controls();
+        c.input.value = 'my draft';
+        assert.deepStrictEqual(c.read(), EN_TEXT, 'starts in English');
+        await c.m.setAppLanguage('fr');
+        assert.deepStrictEqual(c.read(), FR_TEXT);
+        await c.m.setAppLanguage('de');
+        assert.deepStrictEqual(c.read(), ['Nachricht senden...', 'Anhalten', 'Anhalten', 'Zurück zum Ursprung']);
+        await c.m.setAppLanguage('en');
+        assert.deepStrictEqual(c.read(), EN_TEXT, 'back to English');
+        assert.strictEqual(c.input.value, 'my draft');
+    }, { tags: ['unit'] });
+
+    test('a paused chat shows Resume in the new language, both ways', async function() {
+        var c = await controls({ pausedChats: { c1: true } });
+        await c.m.setAppLanguage('fr');
+        assert.deepStrictEqual(c.read().slice(1, 3), ['Reprendre', 'Reprendre']);
+        await c.m.setAppLanguage('en');
+        assert.deepStrictEqual(c.read().slice(1, 3), ['Resume', 'Resume']);
+    }, { tags: ['unit'] });
+
+    test('a temporary placeholder hint is kept while the other controls switch', async function() {
+        var c = await controls();
+        c.input.placeholder = 'Describe the widget';
+        await c.m.setAppLanguage('fr');
+        assert.deepStrictEqual(c.read(), ['Describe the widget'].concat(FR_TEXT.slice(1)));
+        await c.m.setAppLanguage('en');
+        assert.strictEqual(c.input.placeholder, 'Describe the widget');
+    }, { tags: ['unit'] });
+
+    test('a control that throws does not block the others or the switch', async function() {
+        var names = ['resetComposerPlaceholder', 'syncPauseButtonUI', 'updateSubAgentSelfCard'];
+        for (var i = 0; i < names.length; i++) {
+            var ran = [], extra = {};
+            names.forEach(function(n) { extra[n] = function() { ran.push(n); if (n === names[i]) throw new Error('boom'); }; });
+            var s = await load({ globals: Object.assign(extra, { currentChatId: 'c1', DEFAULT_COMPOSER_PLACEHOLDER: 'Send a message...' }) });
+            await U.mountDom({ html: '<textarea id="message-input" placeholder="Send a message..."></textarea>' });
+            assert.strictEqual(await s.m.setAppLanguage('fr'), 'fr');
+            assert.deepStrictEqual(ran, names, names[i] + ' throws');
+            assert.strictEqual(s.log[s.log.length - 1], 'post:ui-language=fr', 'the switch finishes');
+            U.cleanupAll();
+        }
+    }, { tags: ['unit'] });
+
+    test('late boot (wedged IDB): the English controls follow the stored language', async function() {
+        var release, gate = new Promise(function(r) { release = r; });
+        var c = await controls({ getSetting: function(k, d) { return gate.then(function() { return k === 'uiLanguage' ? 'fr' : d; }); } });
+        assert.strictEqual(await c.m.i18nBootApply(c.m.i18nInit(), 0), false, 'bounded wait');
+        assert.deepStrictEqual(c.read(), EN_TEXT);
+        release();
+        for (var i = 0; i < 8 && c.read()[3] !== FR_TEXT[3]; i++) await U.flush();
+        assert.deepStrictEqual(c.read(), FR_TEXT);
+    }, { tags: ['unit'] });
 });
 
 describe('i18n DOM layer: switch races (#1032)', function() {

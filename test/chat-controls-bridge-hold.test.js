@@ -329,4 +329,36 @@ describe('chat-controls hold across the agent-bus bridge (app/045 + app/020)', f
         assert.strictEqual(select(env, 'y'), 'none', 'y (return)');
         expectPainted(env, 'none', 'y: clean tail, no run -> none');
     }, T);
+
+    test('7 Progress card: refreshed once the running state is settled, never while held', async function() {
+        async function start() {
+            var env = await load();
+            env.cards = [];
+            env.s.refreshProgressCard = function(id) { env.cards.push([id, !!env.runningChatIds[id]]); };
+            return env;
+        }
+        // (a) reopen: the hello lists the displayed chat.
+        var a = await start();
+        select(a, 'x');
+        hello(a, ['x']);
+        assert.deepStrictEqual(a.cards, [['x', true]], 'listed chat: refreshed as running');
+        // (b) reconnect without the chat: only after the grace.
+        var b = await start();
+        runEvent(b, 'runStarted', 'x');
+        select(b, 'x');
+        disconnect(b);
+        reconnect(b);
+        hello(b, []);
+        assert.deepStrictEqual(b.cards, [], 'held through disconnect and grace');
+        fire(b, b.GRACE, 'grace');
+        assert.deepStrictEqual(b.cards, [['x', false]], 'dropped chat: refreshed after the grace');
+        // (c) no hello at all.
+        var c = await start();
+        runEvent(c, 'runStarted', 'x');
+        select(c, 'x');
+        disconnect(c);
+        assert.deepStrictEqual(c.cards, [], 'held after the disconnect');
+        fire(c, c.SAFETY, 'no-hello safety');
+        assert.deepStrictEqual(c.cards, [['x', false]], 'no hello: refreshed when the hold ends');
+    }, T);
 });

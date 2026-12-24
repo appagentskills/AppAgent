@@ -7,7 +7,7 @@ function isAttachmentRole(role) {
 // treatment: their calls/results are hidden unless API stats are shown, and a
 // hook-only tool message still counts as a final answer.
 function isHookToolName(n) {
-    return n === 'set_chat_title' || n === 'set_tldr' || n === 'set_links' || n === 'set_caveat';
+    return n === 'set_chat_title' || n === 'set_tldr' || n === 'set_links' || n === 'set_caveat' || n === 'set_followups';
 }
 
 // Did this tool call FAIL? Tool results are persisted as strings by
@@ -49,11 +49,46 @@ function toolResultIsError(result) {
     return false;
 }
 
+// Hover pencil on the hook cards below: turns off the hook that made the card.
+function hookCardName(hookName) {
+    if (hookName === 'autoTldr') return t('Answer TL;DR Card');
+    if (hookName === 'autoLinks') return t('Answer Links Card');
+    if (hookName === 'autoCaveat') return t('Caveat Warning');
+    if (hookName === 'autoFollowups') return t('Follow-up Buttons');
+    return '';
+}
+
+function hookOffButtonHtml(hookName) {
+    if (typeof hooksEnabled === 'undefined' || !hooksEnabled) return '';
+    var off = !hooksEnabled[hookName], name = hookCardName(hookName);
+    var label = escapeHtml(off ? t('{name} is off. You can turn it back on in Settings.', { name: name }) : t('Turn off {name}?', { name: name }));
+    return '<button type="button" class="hook-off-btn' + (off ? ' is-off' : '') + '" onclick="confirmTurnOffHook(\'' + hookName + '\')" title="' + label + '" aria-label="' + label + '">' + UI_ICONS.edit + '</button>';
+}
+
+async function confirmTurnOffHook(hookName) {
+    var name = hookCardName(hookName);
+    if (!name) return;
+    // PR links are delivered without the links hook (worker/020 AUTOLINK-PR).
+    // Caveats and follow-ups never start a hook run themselves; the TL;DR and links hooks can.
+    var note = hookName === 'autoLinks' ? ' ' + t('Pull request links may still appear.') : '';
+    if (hookName === 'autoTldr' || hookName === 'autoLinks') note += ' ' + t('Caveats and follow-ups may appear less often.');
+    await loadHooksSettings(); // another open page may have changed it
+    if (!hooksEnabled[hookName]) {
+        await turnOffHook(hookName); // re-sync the worker
+        await showModal(name, t('{name} is off. You can turn it back on in Settings.', { name: name }) + note, [{ label: t('OK'), value: 'ok', class: 'primary' }]);
+        renderMessages();
+        return;
+    }
+    if (!await showConfirmModal(t('Turn off {name}?', { name: name }), t('Future answers will skip it. This card stays. You can turn it back on in Settings.') + note)) return;
+    await turnOffHook(hookName);
+    renderMessages();
+}
+
 // TL;DR card rendered at the end of an answer (set by the autoTldr hook via
 // the set_tldr tool — see executeSetTldr in tools/020-tool-execution.js).
 function renderTldrCard(msg) {
     if (!msg || !msg.tldr) return '';
-    return '<div class="tldr-card"><div class="tldr-card-label">' + t('TL;DR') + '</div><div class="tldr-card-text">' + formatContent(msg.tldr) + '</div></div>';
+    return '<div class="tldr-card"><div class="tldr-card-label">' + t('TL;DR') + '</div><div class="tldr-card-text">' + formatContent(msg.tldr) + '</div>' + hookOffButtonHtml('autoTldr') + '</div>';
 }
 
 // Caveat card — a MUST-READ warning rendered ABOVE the TL;DR at the end of an
@@ -63,7 +98,58 @@ function renderTldrCard(msg) {
 // work, or a trailing question/requested action the user might miss.
 function renderCaveatCard(msg) {
     if (!msg || !msg.caveat) return '';
-    return '<div class="caveat-card"><div class="caveat-card-label">⚠ ' + t('Caveat — read this') + '</div><div class="caveat-card-text">' + formatContent(msg.caveat) + '</div></div>';
+    return '<div class="caveat-card"><div class="caveat-card-label">⚠ ' + t('Caveat — read this') + '</div><div class="caveat-card-text">' + formatContent(msg.caveat) + '</div>' + hookOffButtonHtml('autoCaveat') + '</div>';
+}
+
+// Follow-up buttons belong to the latest answer only: any newer user message
+// (sent or still queued) or newer answer hides them.
+function isLatestFollowupAnswer(chat, index) {
+    if (!chat || !Array.isArray(chat.messages)) return false;
+    if (typeof pendingInjectionsByChatId !== 'undefined' && pendingInjectionsByChatId[currentChatId]) return false;
+    var inHook = false;
+    for (var i = index + 1; i < chat.messages.length; i++) {
+        var m = chat.messages[i];
+        if (!m) continue;
+        if (m.role === 'user') {
+            if (!m.isHookMessage) return false;
+            inHook = true;
+        } else if (m.role === 'assistant' && m.content && !m.isSummary && !inHook) return false;
+    }
+    return true;
+}
+
+// Set by the autoFollowups hook (executeSetFollowups). The handler carries only
+// indexes; sendFollowup reads the prompt back from the message.
+function renderFollowups(chat, index) {
+    var msg = chat && Array.isArray(chat.messages) && chat.messages[index];
+    if (!msg || !Array.isArray(msg.followups) || !isLatestFollowupAnswer(chat, index)) return '';
+    var buttons = msg.followups.slice(0, 4).map(function(text, i) {
+        if (typeof text !== 'string' || !text) return '';
+        return '<button type="button" class="followup-btn" dir="auto" onclick="sendFollowup(' + index + ', ' + i + ', this)">' + escapeHtml(text) + '</button>';
+    }).join('');
+    return buttons ? '<div class="followups" role="group" aria-label="' + escapeHtml(t('Suggested follow-ups')) + '">' + buttons + hookOffButtonHtml('autoFollowups') + '</div>' : '';
+}
+
+var _followupSending = {};
+async function sendFollowup(index, i, btn) {
+    var chatId = currentChatId, chat = chats[chatId];
+    var msg = chat && Array.isArray(chat.messages) && chat.messages[index];
+    var text = msg && Array.isArray(msg.followups) && msg.followups[i];
+    // The button must still show what will be sent (rows can shift under it).
+    if (typeof text !== 'string' || !text || (btn && btn.textContent !== text) || !isLatestFollowupAnswer(chat, index)) return;
+    var key = chatId + ':' + index;
+    if (_followupSending[key]) return;
+    _followupSending[key] = true;
+    var group = btn && btn.closest && btn.closest('.followups');
+    var buttons = group ? Array.from(group.querySelectorAll('button')) : [];
+    buttons.forEach(function(b) { b.disabled = true; });
+    try {
+        await sendMessage({ text: text });
+    } finally {
+        // Still usable when the send was refused (e.g. cancelled dialog).
+        delete _followupSending[key];
+        buttons.forEach(function(b) { b.disabled = false; });
+    }
 }
 
 // Links card rendered just below the TL;DR at the end of an answer (set by the
@@ -84,7 +170,7 @@ function renderLinksCard(msg) {
             '<span class="links-card-title">' + title + '</span></a></li>';
     }).join('');
     if (!items) return '';
-    return '<div class="links-card"><div class="links-card-label">' + t('LINKS') + '</div><ul class="links-card-list">' + items + '</ul></div>';
+    return '<div class="links-card"><div class="links-card-label">' + t('LINKS') + '</div><ul class="links-card-list">' + items + '</ul>' + hookOffButtonHtml('autoLinks') + '</div>';
 }
 
 // MEMFIX-ESC (Fix D): attribute-escape for base64 data URLs. escapeHtml
@@ -887,6 +973,8 @@ function renderMessages() {
                     isStreaming: false,
                     lastToolName: null,
                     lastStatusMessage: null, // Human-friendly status message from last tool call
+                    finalStatusMessage: null, // Same, minus hook tools and update_action_state (finished header)
+                    pendingToolName: null, // Newest call while it streams without a status_message yet
                     firstAssistantIdx: -1,
                     hasFinalAnswer: false // True when agent has sent final answer (not streaming)
                 };
@@ -978,7 +1066,9 @@ function renderMessages() {
                         var blockStatusMsg = extractStatusMessage(tc.function.arguments);
                         if (blockStatusMsg) {
                             currentBlock.lastStatusMessage = blockStatusMsg;
+                            if (!isHookToolName(tc.function.name) && tc.function.name !== 'update_action_state') currentBlock.finalStatusMessage = blockStatusMsg;
                         }
+                        currentBlock.pendingToolName = msg.isStreaming && !blockStatusMsg ? currentBlock.lastToolName : null;
                     });
                     // If ALL tool calls were hook tools (set_chat_title / set_tldr) and
                     // completion was tracked, mark as final answer
@@ -1280,7 +1370,15 @@ function renderMessages() {
                     // reset the status line to a bare "Thinking…" and the user
                     // stared at a silent spinner for the whole retry window.
                     var liveTransport = (!agentDone && typeof _transportStatusText === 'function') ? _transportStatusText(currentChatId) : null;
-                    var statusText = agentDone ? tn(block.toolCalls.length, '{count} tool call', '{count} tool calls') : (liveTransport || block.lastStatusMessage || (block.lastToolName && t(block.lastToolName)) || streamingPlaceholder);
+                    // A call still streaming without a status shows its own title, not the previous call's status.
+                    var liveStatus = (!agentDone && !block.pendingToolName && block.lastStatusMessage) || '';
+                    var statusText;
+                    if (agentDone) {
+                        statusText = tn(block.toolCalls.length, '{count} tool call', '{count} tool calls');
+                        if (block.finalStatusMessage) statusText = block.finalStatusMessage + ' · ' + statusText;
+                    } else {
+                        statusText = liveTransport || (block.pendingToolName && t(block.pendingToolName)) || liveStatus || (typeof _thinkingProgressText === 'function' && _thinkingProgressText(currentChatId)) || (block.lastToolName && t(block.lastToolName)) || streamingPlaceholder;
+                    }
                     var spinnerClass = agentDone ? '' : ' streaming';
 
                     html += '<details class="compact-tools-area' + spinnerClass + '"' + (isExpanded ? ' open' : '') + ' ontoggle="toggleCompactAreaState(' + index + ', this)">';
@@ -1290,7 +1388,8 @@ function renderMessages() {
                     } else {
                         html += '<span class="compact-tools-spinner"></span>';
                     }
-                    html += '<span class="compact-tools-status">' + escapeHtml(statusText) + '</span>';
+                    // data-status: app/036 keeps this text while thinking progress arrives.
+                    html += '<span class="compact-tools-status" data-status="' + escapeHtml(liveStatus) + '">' + escapeHtml(statusText) + '</span>';
                     html += '<span class="compact-tools-chevron">' + UI_ICONS.chevronDown + '</span>';
                     html += '</summary>';
                     html += '<div class="compact-tools-content">';
@@ -1393,6 +1492,7 @@ function renderMessages() {
                     if (msg.caveat) html += renderCaveatCard(msg);
                     if (msg.tldr) html += renderTldrCard(msg);
                     if (msg.links) html += renderLinksCard(msg);
+                    if (msg.followups) html += renderFollowups(chat, index);
                 }
                 
                 // Add metrics for non-tool messages
@@ -1424,6 +1524,7 @@ function renderMessages() {
                 var openAttr = isCollapsed ? '' : 'open';
                 var statusClass = isStreaming ? 'active' : (isCollapsed ? 'collapsed' : '');
                 var statusText = isStreaming ? (hasThinking ? t('Thinking...') : t('Processing...')) : (isCollapsed ? t('Thought process (click to expand)') : t('Thought process'));
+                if (isStreaming && typeof _thinkingProgressText === 'function') statusText = _thinkingProgressText(currentChatId) || statusText;
                 var contentClass = isStreaming ? 'thinking-content streaming' : 'thinking-content';
                 var thinkingContent = hasThinking ? escapeHtml(msg.thinking) : (isStreaming ? '<span class="processing-indicator">' + t('Waiting for model response...') + '</span>' : '');
                 html += '<details class="thinking ' + statusClass + '" ' + openAttr + '>' +
@@ -1447,6 +1548,7 @@ function renderMessages() {
                 if (msg.caveat) html += renderCaveatCard(msg);
                 if (msg.tldr) html += renderTldrCard(msg);
                 if (msg.links) html += renderLinksCard(msg);
+                if (msg.followups) html += renderFollowups(chat, index);
             }
             if (msg.tool_calls) {
                 // Standard mode: render each tool call separately
@@ -2037,6 +2139,7 @@ function _updateStreamingMessageNow(index, msg, streamingChatId) {
     // ensures streamingChatId is falsy or === currentChatId, so gating on
     // currentChatId covers the streaming chat.
     if (typeof _isChatInSilentHook === 'function' && _isChatInSilentHook(currentChatId)) return;
+    if (msg.tool_calls && typeof updateProgressCardActivity === 'function') updateProgressCardActivity(currentChatId);
     
     var msgEl = document.getElementById('msg-' + index);
     if (!msgEl) {
@@ -2106,7 +2209,9 @@ function _updateStreamingMessageNow(index, msg, streamingChatId) {
             var statusEl = compactArea.querySelector('.compact-tools-status');
             if (statusEl) {
                 if (lastTc) {
-                    statusEl.textContent = extractStatusMessage(lastTc.function.arguments) || (TOOL_DISPLAY_NAMES[lastTc.function.name] ? t(TOOL_DISPLAY_NAMES[lastTc.function.name]) : lastTc.function.name) || t('Processing...');
+                    var lastTcStatus = extractStatusMessage(lastTc.function.arguments);
+                    statusEl.setAttribute('data-status', lastTcStatus || '');
+                    statusEl.textContent = lastTcStatus || (TOOL_DISPLAY_NAMES[lastTc.function.name] ? t(TOOL_DISPLAY_NAMES[lastTc.function.name]) : lastTc.function.name) || t('Processing...');
                 } else {
                     // Text-only streaming (no tool call yet on THIS message): keep
                     // the block's last status_message / tool name that the full
@@ -2168,6 +2273,7 @@ function _updateStreamingMessageNow(index, msg, streamingChatId) {
             } else {
                 statusText = isCollapsed ? t('Thought process (click to expand)') : t('Thought process');
             }
+            if (isStreaming && typeof _thinkingProgressText === 'function') statusText = _thinkingProgressText(currentChatId) || statusText;
             var contentClass = isStreaming ? 'thinking-content streaming' : 'thinking-content';
             var thinkingContent = hasThinking ? escapeHtml(msg.thinking) : (isStreaming && !hasToolCalls ? '<span class="processing-indicator"><span class="spinner" style="width:14px;height:14px;display:inline-block;vertical-align:middle;margin-inline-end: var(--space-4);"></span>' + t('Model is processing...') + '</span>' : '');
             var showThinkingIndicator = isStreaming && !hasToolCalls;

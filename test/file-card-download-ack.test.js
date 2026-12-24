@@ -1,12 +1,8 @@
-// A3A3-02: get_file's download card (src/js/tools/040-file-store.js) posted
-// {type:'widgetDownload'} to the parent and flipped to "\u2705 Sent" after 300 ms
-// no matter what, leaving the button disabled for good. The parent listener
-// (src/js/ui/070-dashboard-ui.js) opened the tab with no result handling and
-// never replied. Now the parent acks {type:'widgetDownloadResult',reqId,ok,error}
-// to the widget, and the card shows the real outcome: it re-enables on failure,
-// or after a 5 s fallback when no ack arrives.
-// Both REAL sources are sliced and evaluated (the idiom used by
-// test/global-escape-pin-menu.test.js). Only chrome/DOM/timer effects are stubbed.
+// A3A3-02: the 'widgetDownload' listener (src/js/ui/070-dashboard-ui.js) acks
+// {type:'widgetDownloadResult',reqId,ok,error} to the calling widget. get_file
+// now renders the display 'file' card, but download widgets saved in older
+// chats still use this protocol. The REAL source is sliced and evaluated; only
+// chrome/DOM effects are stubbed.
 
 async function a3a3Flush() {
     // Enough microtask turns for Promise.resolve().then(create).then(ok, fail),
@@ -99,102 +95,5 @@ describe('A3A3-02 widgetDownload listener acks the real outcome', function() {
         } catch (e) { unhandled = e; }
         assert.strictEqual(unhandled, null);
         assert.strictEqual(l.created.length, 1);
-    }, { tags: ['unit'], timeout: 2000 });
-});
-
-describe('A3A3-02 get_file download card shows the acked outcome', function() {
-    // Slice the REAL card script expression out of get_file's _dlHtml builder and
-    // evaluate it with the two escaped interpolations it references.
-    async function cardScript() {
-        var src = await loadFile('src/js/tools/040-file-store.js');
-        var a0 = src.indexOf('var _dlHtml = ');
-        var a = src.indexOf("'<script>' +", a0);
-        var END = "'<\\/script>'";
-        var b = src.indexOf(END, a);
-        assert.ok(a0 >= 0 && a > a0 && b > a, 'card script anchors present in 040-file-store.js');
-        var html = Function('_dlIdEsc', '_dlFnEsc', 'return ' + src.slice(a, b + END.length) + ';')('file_1', 'report.pdf');
-        assert.ok(html.indexOf('<script>') === 0 && /<\/script>$/.test(html), 'sliced expression yields the script element');
-        return html.slice('<script>'.length, html.length - '</script>'.length);
-    }
-    // Runs the card script against a fake button/window with manual timers.
-    async function mountCard() {
-        var text = await cardScript();
-        var btn = { textContent: '\u2B07 Download', disabled: false };
-        var listeners = [], timers = [], posted = [];
-        var win = {
-            addEventListener: function(t, fn) { if (t === 'message') listeners.push(fn); },
-            removeEventListener: function(t, fn) { var i = listeners.indexOf(fn); if (t === 'message' && i >= 0) listeners.splice(i, 1); },
-            parent: { postMessage: function(m, o) { posted.push({ msg: m, origin: o }); } }
-        };
-        var doc = { querySelector: function(sel) { return sel === '.dl-b' ? btn : null; } };
-        function fakeSetTimeout(fn, ms) { timers.push({ fn: fn, ms: ms || 0, cleared: false, ran: false }); return timers.length; }
-        function fakeClearTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; }
-        var api = Function('window', 'document', 'setTimeout', 'clearTimeout',
-            text + '\nreturn { doDownload: doDownload };')(win, doc, fakeSetTimeout, fakeClearTimeout);
-        return {
-            btn: btn, posted: posted, listeners: listeners,
-            click: function() { api.doDownload(); },
-            lastReqId: function() { return posted.length ? posted[posted.length - 1].msg.reqId : undefined; },
-            ack: function(data) { listeners.slice().forEach(function(fn) { fn({ data: data, source: win.parent }); }); },
-            // Fires every pending, uncleared timer due within ms of the click.
-            advance: function(ms) { timers.forEach(function(t) { if (!t.cleared && !t.ran && t.ms <= ms) { t.ran = true; t.fn(); } }); }
-        };
-    }
-
-    test('click posts widgetDownload with a reqId and stays "Opening..." (no unconditional "Sent")', async function() {
-        var c = await mountCard();
-        c.click();
-        assert.strictEqual(c.btn.textContent, 'Opening...');
-        assert.strictEqual(c.btn.disabled, true);
-        assert.strictEqual(c.posted.length, 1);
-        var m = c.posted[0].msg;
-        assert.strictEqual(m.type, 'widgetDownload');
-        assert.strictEqual(m.fileId, 'file_1');
-        assert.strictEqual(m.name, 'report.pdf');
-        assert.strictEqual(typeof m.reqId, 'string', 'the request carries a reqId for the ack');
-        assert.ok(m.reqId.length > 0);
-        c.advance(4999);
-        assert.strictEqual(c.btn.textContent, 'Opening...', 'nothing claims success before an ack arrives');
-        assert.strictEqual(c.btn.disabled, true);
-    }, { tags: ['unit'], timeout: 2000 });
-
-    test('an ok:false ack shows the failure and re-enables the button; a retry can succeed', async function() {
-        var c = await mountCard();
-        c.click();
-        c.ack({ type: 'widgetDownloadResult', reqId: 'not-mine', ok: true });
-        c.ack({ type: 'widgetToolResult', reqId: c.lastReqId(), ok: true });
-        assert.strictEqual(c.btn.textContent, 'Opening...', 'foreign or mismatched messages are ignored');
-        c.ack({ type: 'widgetDownloadResult', reqId: c.lastReqId(), ok: false, error: 'No tab for you' });
-        assert.strictEqual(c.btn.textContent, '\u26A0 Failed, retry');
-        assert.strictEqual(c.btn.disabled, false, 'the user can retry');
-        assert.strictEqual(c.listeners.length, 0, 'the ack listener is removed once settled');
-        c.advance(5000);
-        assert.strictEqual(c.btn.textContent, '\u26A0 Failed, retry', 'the 5 s fallback was cancelled by the ack');
-
-        c.click();
-        assert.strictEqual(c.posted.length, 2);
-        assert.strictEqual(c.btn.disabled, true);
-        c.ack({ type: 'widgetDownloadResult', reqId: c.lastReqId(), ok: true });
-        assert.strictEqual(c.btn.textContent, '\u2705 Opened');
-    }, { tags: ['unit'], timeout: 2000 });
-
-    test('an ok:true ack shows "Opened" and cancels the fallback', async function() {
-        var c = await mountCard();
-        c.click();
-        c.ack({ type: 'widgetDownloadResult', reqId: c.lastReqId(), ok: true });
-        assert.strictEqual(c.btn.textContent, '\u2705 Opened');
-        c.advance(5000);
-        assert.strictEqual(c.btn.textContent, '\u2705 Opened', 'the fallback does not overwrite a real result');
-    }, { tags: ['unit'], timeout: 2000 });
-
-    test('no ack within 5 s restores the Download button; a late ack is ignored', async function() {
-        var c = await mountCard();
-        c.click();
-        c.advance(5000);
-        assert.strictEqual(c.btn.textContent, '\u2B07 Download');
-        assert.strictEqual(c.btn.disabled, false);
-        assert.strictEqual(c.listeners.length, 0);
-        c.ack({ type: 'widgetDownloadResult', reqId: c.lastReqId(), ok: true });
-        assert.strictEqual(c.btn.textContent, '\u2B07 Download', 'a late ack does not change the restored button');
     }, { tags: ['unit'], timeout: 2000 });
 });

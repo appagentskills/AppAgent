@@ -10,14 +10,18 @@ function _pageIsStopPhrase(text) {
     return typeof text === 'string' && _PAGE_STOP_PHRASE_RE.test(text);
 }
 
-async function sendMessage() {
+// opts.text (follow-up buttons): send exactly this text and leave the user's
+// typed draft, attachments and widget-edit target alone.
+async function sendMessage(opts) {
+    var _fixedText = opts && typeof opts.text === 'string' ? opts.text.trim() : '';
+    function _atts() { return _fixedText ? [] : pendingImageAttachments; }
     // One identity per submission, shared by every port retry, not derived from text.
     var _sendId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random();
     var input = document.getElementById('message-input');
-    var message = input.value.trim();
+    var message = _fixedText || input.value.trim();
 
     // Allow sending if we have a message OR pending images
-    if (!message && pendingImageAttachments.length === 0) return;
+    if (!message && _atts().length === 0) return;
 
     // Lineage: this chat was continued in a newer chat — confirm/redirect
     // (ui/170 confirmSendInContinuedChat) before sending into the old one.
@@ -34,12 +38,12 @@ async function sendMessage() {
     // in has no active stream. Queueing in that case sends the message into the wrong chat.
     if (runningChatIds[currentChatId]) {
         // Build user message content with attachment labels (same as normal path)
-        var injAttachLabel = buildAttachmentLabel(pendingImageAttachments);
+        var injAttachLabel = buildAttachmentLabel(_atts());
         // Concatenate with any existing queued message for THIS chat — never overwrite.
         // Without this, sending a second message during the abort/restart window silently
         // dropped the first one (the per-chat entry was a flat replace).
         var _newText = message || injAttachLabel;
-        var _newImages = pendingImageAttachments.length > 0 ? pendingImageAttachments.slice() : [];
+        var _newImages = _atts().slice();
         var _existing = pendingInjectionsByChatId[currentChatId];
         var _mergedText, _mergedImages;
         if (_existing) {
@@ -62,6 +66,7 @@ async function sendMessage() {
         _nextEntry.images = pendingInjectionImages;
         if (_newText) _nextEntry.hasUserText = true;
         pendingInjectionsByChatId[currentChatId] = _nextEntry;
+        if (!_fixedText) {
         clearPendingImages();
         composerResetInput(input);
         // Clear the persisted draft too — mirrors the idle path below. Without
@@ -70,6 +75,7 @@ async function sendMessage() {
         // re-paints the already-sent message into the input box.
         delete chatPendingTexts[getCurrentPendingContext()];
         persistPendingTextsToStorage();
+        }
 
         // Interrupt the current step so the message is sent instantly:
         //  • If LLM is mid-stream — abort the fetch (partial response is dropped).
@@ -277,7 +283,7 @@ async function sendMessage() {
         try { await ensureChatPayloads(_sendChatId); } catch (e) {}
         if (currentChatId !== _sendChatId) return; // user switched chats mid-load
         chat = chats[_sendChatId];
-        if (chat && Array.isArray(chat.messages)) return sendMessage();
+        if (chat && Array.isArray(chat.messages)) return sendMessage(opts);
     }
     if (chat && !Array.isArray(chat.messages)) {
         showSnackbar(t('Storage unavailable — chat history could not be loaded. Try restarting Chrome.'), 'error');
@@ -288,7 +294,7 @@ async function sendMessage() {
     // the input + attachments intact, instead of leaving them silently behind.
     // BEFORE the stale-injection clear below: a refused send must not drop a
     // queued injection either (same rule as the skeleton guard, m4).
-    if (currentEditingWidget && pendingImageAttachments.length > 0) {
+    if (currentEditingWidget && _atts().length > 0) {
         showSnackbar(t('Attachments are not supported while editing a widget. Remove them to send.'), 'warning');
         return;
     }
@@ -302,11 +308,13 @@ async function sendMessage() {
 
     // Clear pending input since we're sending it. BEFORE the widget branch:
     // a widget-mode send used to keep the sent text as a stale draft.
-    delete chatPendingTexts[getCurrentPendingContext()];
-    persistPendingTextsToStorage();
+    if (!_fixedText) {
+        delete chatPendingTexts[getCurrentPendingContext()];
+        persistPendingTextsToStorage();
+    }
 
     // Check if we're in widget editing mode
-    if (currentEditingWidget) {
+    if (currentEditingWidget && !_fixedText) {
         await sendWidgetMessage(message);
         return;
     }
@@ -315,7 +323,7 @@ async function sendMessage() {
     stickToBottom = true;
 
     // Add user message (even if empty when attachments present, provide context)
-    var attachLabel = buildAttachmentLabel(pendingImageAttachments);
+    var attachLabel = buildAttachmentLabel(_atts());
     var userMessageContent = message || attachLabel;
 
     // Inject placeholder results for any interrupted tool calls before adding user message
@@ -340,13 +348,13 @@ async function sendMessage() {
         renderMessages();
     }
 
-    var composerWidgetId = consumeWidgetComposerTarget(input, userMessageContent);
+    var composerWidgetId = _fixedText ? null : consumeWidgetComposerTarget(input, userMessageContent);
     chat.messages.push({ role: 'user', content: userMessageContent, sendId: _sendId,
         isWidgetRequest: !!composerWidgetId, widgetId: composerWidgetId || undefined });
 
     // Add pending attachments as screenshot/pdf/file/document messages
-    if (pendingImageAttachments.length > 0) {
-        pendingImageAttachments.forEach(function(img) {
+    if (_atts().length > 0) {
+        _atts().forEach(function(img) {
             if (img.fileType === 'document') {
                 // Document reference — inject context message with doc ID for the agent to read
                 var docTitle = img.name || 'Untitled';
@@ -404,7 +412,7 @@ async function sendMessage() {
 
     renderMessages();
     renderChatList();
-    composerResetInput(input);
+    if (!_fixedText) composerResetInput(input);
     // Keep typing flow after a Send click (Enter already keeps focus).
     try { input.focus(); } catch (e) {}
     paused = false;

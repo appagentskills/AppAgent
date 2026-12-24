@@ -69,7 +69,7 @@ describe('shared composer + #1218 review fixes', function() {
         var layout = await loadFile('src/js/ui/240-layout.js');
         assert.ok(/function handleKeyDown\(e\) \{\s*composerHandleKeyDown\(e, 'chat'\);\s*\}/.test(send));
         assert.ok(/function handleHomeKeyDown\(e\) \{\s*composerHandleKeyDown\(e, 'home'\);\s*\}/.test(home));
-        assert.strictEqual((send.match(/buildAttachmentLabel\(pendingImageAttachments\)/g) || []).length, 2);
+        assert.strictEqual((send.match(/buildAttachmentLabel\(_atts\(\)\)/g) || []).length, 2);
         assert.strictEqual(send.indexOf("' image(s)'"), -1, 'no inline label copies left');
         assert.strictEqual((send.match(/composerResetInput\(input\)/g) || []).length, 3);
         assert.ok(home.indexOf('composerResetInput(input)') > 0);
@@ -96,7 +96,7 @@ describe('shared composer + #1218 review fixes', function() {
 
     test('c: widget attachment refusal precedes the stale-injection clear', async function() {
         var send = await loadFile('src/js/app/040-send-message.js');
-        var refuse = send.indexOf('if (currentEditingWidget && pendingImageAttachments.length > 0)');
+        var refuse = send.indexOf('if (currentEditingWidget && _atts().length > 0)');
         var clear = send.indexOf('    pendingInjection = null;\n    pendingInjectionImages = null;');
         assert.ok(refuse > 0 && clear > refuse, 'refusal must come first so a refused send keeps the queued injection');
     }, { tags: ['unit'], timeout: 5000 });

@@ -910,12 +910,26 @@ async function dismissAction(actionId) {
     notifyActionStateChanged(actionId);
 }
 
+// pauseAction stamps a persisted action._isPaused next to the chat's pause flag, but
+// sending a message or the chat view's Resume clears only the chat's. Drop the stale
+// copy, or the action never finalizes and the next reload re-pauses the chat from it.
+function _clearStaleActionPause(chatId) {
+    if (!chatId || typeof isChatPaused !== 'function' || isChatPaused(chatId)) return;
+    Object.keys(activeActions).forEach(function(id) {
+        var a = activeActions[id];
+        if (!a || a.chatId !== chatId || !a._isPaused) return;
+        a._isPaused = false;
+        Promise.resolve(persistActionState(id)).catch(function() {});
+    });
+}
+
 // Called by agent-loop when the background chat finishes its turn normally.
 async function finishActionIfDone(chatId) {
     var chat = chats[chatId];
     if (!chat || !chat.isBackground || !chat.actionId) return;
     var a = activeActions[chat.actionId];
     if (!a) return;
+    if (typeof _clearStaleActionPause === 'function') _clearStaleActionPause(chatId); // backstop: runStarted normally did this
     // M2: "Continue in a new chat" — the summary run ending here must not
     // finalize the action that is about to move to the new chat (ui/170
     // copyLineagePageState). summarizeAndStartNewChat re-calls this once the
@@ -1414,6 +1428,49 @@ function _mergeLineageActionUpdates(prior, own) {
     }));
 }
 
+// status_message of the newest real tool call in the current turn ('' = none).
+// The card's own calls and the end-of-run hook tools are bookkeeping, not work.
+function latestToolActivity(chat) {
+    var msgs = (chat && Array.isArray(chat.messages)) ? chat.messages : [];
+    for (var i = msgs.length - 1; i >= 0; i--) {
+        var msg = msgs[i];
+        if (!msg) continue;
+        if (msg.role === 'user') break;
+        var calls = (msg.role === 'assistant' && Array.isArray(msg.tool_calls)) ? msg.tool_calls : [];
+        for (var j = calls.length - 1; j >= 0; j--) {
+            var fn = calls[j] && calls[j].function;
+            if (!fn || fn.name === 'update_action_state' || isHookToolName(fn.name)) continue;
+            var status = extractStatusMessage(fn.arguments);
+            if (status) return String(status);
+        }
+    }
+    return '';
+}
+
+// Rebuild only the Progress card of the open chat (run end, sub-agent changes).
+function refreshProgressCard(chatId) {
+    if (chatId !== currentChatId) return;
+    document.querySelectorAll('.version-action-updates-section').forEach(function(section) {
+        section.innerHTML = renderActionUpdatesSection(chats[chatId]);
+    });
+}
+
+// Sub-agent registry ticks: repaint only when "waiting" vs "idle" really flipped.
+function syncDormantProgressCard() {
+    var card = document.querySelector('.version-action-updates-section .action-updates');
+    var state = card && card.getAttribute('data-last-state');
+    if ((state !== 'idle' && state !== 'waiting') || isChatRunning(currentChatId)) return;
+    if ((state === 'waiting') !== chatHasRunningSubAgents(currentChatId)) refreshProgressCard(currentChatId);
+}
+
+// Streaming patch: text only, so the card is not rebuilt on every delta.
+function updateProgressCardActivity(chatId) {
+    if (chatId !== currentChatId) return;
+    var line = document.querySelector('.action-updates .action-update-statusmsg[data-live]');
+    var text = line && latestToolActivity(chats[chatId]);
+    if (text && line.textContent !== text) line.textContent = text;
+}
+
 function renderActionUpdatesSection(chat) {
     var updates = collectAllActionUpdates(chat);
     // The head's carried-over entry usually duplicates the predecessor's last update.
@@ -1433,6 +1490,14 @@ function renderActionUpdatesSection(chat) {
     if (chat && chat.progressStateOverride && chat.progressStateOverride.state) {
         lastState = chat.progressStateOverride.state;
     }
+    // Display only: a dormant chat must not look busy. The stored state stays.
+    var _cardChatId = (chat && chat.id) || currentChatId;
+    // A held chat (bus dropped, resume pending) still counts as running, like Pause.
+    var isLive = typeof isChatRunning !== 'function' || isChatRunning(_cardChatId)
+        || (typeof isChatControlsHeld === 'function' && isChatControlsHeld(_cardChatId));
+    if (!isLive && (lastState === 'running' || lastState === 'waiting')) {
+        lastState = chatHasRunningSubAgents(_cardChatId) ? 'waiting' : 'idle';
+    }
 
     var _stMeta = progressStateMeta(lastState);
     // New terminal display states use the friendly meta label ("PR OPENED");
@@ -1440,7 +1505,7 @@ function renderActionUpdatesSection(chat) {
     // Legacy states show the raw state word; N_ keeps the English word and t() translates it for display only.
     var _legacyStateWords = { running: N_('running'), stuck: N_('stuck'), done: N_('done'), error: N_('error') };
     var _legacyStateWord = Object.prototype.hasOwnProperty.call(_legacyStateWords, lastState) ? t(_legacyStateWords[lastState]) : lastState;
-    var stateLabel = (['waiting', 'finished', 'pr_opened', 'pr_merged', 'finished_with_caveat'].indexOf(lastState) >= 0 ? _stMeta.label : _legacyStateWord).toUpperCase();
+    var stateLabel = (['waiting', 'idle', 'finished', 'pr_opened', 'pr_merged', 'finished_with_caveat'].indexOf(lastState) >= 0 ? _stMeta.label : _legacyStateWord).toUpperCase();
     var stateIcon = _stMeta.icon;
 
     var tasksHtml = '';
@@ -1450,7 +1515,7 @@ function renderActionUpdatesSection(chat) {
                 task = task || {}; // H19b: defensive — collectAllActionUpdates already normalizes
                 var taskIcon = task.status === 'done' ? UI_ICONS.check :
                                task.status === 'error' ? UI_ICONS.close :
-                               task.status === 'running' ? UI_ICONS.spinner :
+                               task.status === 'running' && isLive ? UI_ICONS.spinner :
                                UI_ICONS.clock;
                 return '<li class="action-update-task status-' + escapeHtml(task.status || 'pending') + '">' +
                     '<span class="action-update-task-icon">' + taskIcon + '</span>' +
@@ -1460,8 +1525,13 @@ function renderActionUpdatesSection(chat) {
             '</ul>';
     }
 
-    var statusMsgHtml = current.status_message ?
-        '<div class="action-update-statusmsg">' + escapeHtml(current.status_message) + '</div>' : '';
+    // Live: what the agent is doing now. Not live: an old activity is not current,
+    // so only a terminal or stuck card keeps the text the agent wrote for it.
+    var showActivity = isLive && !isTerminalProgressState(lastState);
+    var statusMsg = showActivity ? (latestToolActivity(chat) || current.status_message)
+        : (isTerminalProgressState(lastState) || lastState === 'stuck' ? current.status_message : '');
+    var statusMsgHtml = statusMsg ?
+        '<div class="action-update-statusmsg"' + (showActivity ? ' data-live' : '') + '>' + escapeHtml(statusMsg) + '</div>' : '';
 
     var outputHtml = '';
     if (current.output && isTerminalProgressState(lastState)) {
@@ -1509,7 +1579,7 @@ function renderActionUpdatesSection(chat) {
 
     var html = '<div class="action-updates sidebar-card state-' + escapeHtml(lastState) + '" data-last-state="' + escapeHtml(lastState) + '">';
     html += '<div class="action-updates-header">' +
-        '<span class="action-updates-icon">' + UI_ICONS.zap + '</span>' +
+        '<span class="action-updates-icon">' + ((ALLOWED_ACTION_ICONS.indexOf(current.icon) >= 0 && (isLive || current.icon !== 'spinner') && UI_ICONS[current.icon]) || UI_ICONS.zap) + '</span>' +
         '<span class="action-updates-title">' + escapeHtml(t('Progress')) + '</span>' +
         '<span class="action-updates-state-badge state-' + escapeHtml(lastState) + '">' +
             '<span class="action-updates-state-icon" aria-hidden="true">' + stateIcon + '</span>' +
@@ -2604,6 +2674,14 @@ function _isChatInSilentHook(chatId) {
     return !!(chatId && _silentHookChats[chatId]);
 }
 
+// Should this chat be DISPLAYED as running? Shared by the header pill and the
+// row state so they cannot disagree. Pause wins: sub-agents paused with their
+// parent keep rec.state 'running', and the loop flag outlives the abort window.
+function _isChatShownRunning(chatId) {
+    if (typeof isChatPaused === 'function' && isChatPaused(chatId)) return false;
+    return (isChatActivelyRunning(chatId) && !_isChatInSilentHook(chatId)) || chatHasRunningSubAgents(chatId);
+}
+
 // True when a chat finished within the last ACTIVE_CHAT_LINGER_MS and so should
 // keep showing under "Active Chats" (the running list) instead of immediately
 // dropping into Completed Today the instant its run ends.
@@ -3034,13 +3112,21 @@ function getActiveChatsList() {
     return out;
 }
 
+// Is this action paused? Its chat's pause flag decides: the chat view's Pause
+// button (togglePause) sets only that one. _isPaused is the fallback without a chat.
+function _isActionPaused(a) {
+    if (!a) return false;
+    if (a.chatId && typeof isChatPaused === 'function') return isChatPaused(a.chatId);
+    return !!a._isPaused;
+}
+
 function getRunningActionsCount() {
     var n = 0;
     Object.keys(activeActions).forEach(function(id) {
         var a = activeActions[id];
         // Paused actions are still state:'running' but no work is happening — don't
         // count them in the badge's "running" tally.
-        if (a._isPaused) return;
+        if (_isActionPaused(a)) return;
         // Orphan entries (skill/action gone) are not rendered as pills, so they
         // mustn't be counted in the badge — otherwise the badge says "1" while
         // the header has nothing clickable.
@@ -3080,7 +3166,7 @@ function _getAggregateActionState() {
         var s = list[i].state;
         if (s === 'needs_input' || s === 'needs_permission' || s === 'stuck') hasAttention = true;
         else if (s === 'error') hasError = true;
-        else if (s === 'running' || s === 'waiting') hasRunning = true; // waiting = still in progress
+        else if (s === 'running' || s === 'waiting') { if (!_isActionPaused(list[i])) hasRunning = true; } // waiting = still in progress; paused = no work happening
         else if (isTerminalProgressState(s)) hasDone = true; // done + finished/pr_opened/finished_with_caveat (error caught above)
     }
     if (hasAttention) return 'attention';
@@ -3093,6 +3179,9 @@ function _getAggregateActionState() {
 // Tracks the previous aggregate state so we can fire a one-shot "finish pulse"
 // when running actions transition to all-done.
 var _prevAggregateState = 'empty';
+// Chats / actions shown running on the previous render: the pulse is skipped when
+// all of them are merely paused now (a pause is not a finish).
+var _prevShownRunning = { chats: [], actions: [] };
 
 // Render every visible jobs badge in the DOM (header + home etc.) so they
 // stay in sync. Each .jobs-badge element shares the same data.
@@ -3125,12 +3214,12 @@ function renderJobsBadge() {
     // Lingering (recently-finished) chats count toward the visible total but must
     // NOT add a spinner or force a 'running' colour — only actively-streaming
     // chats do.
-    var runningChats = 0;
+    var runningChats = 0, shownChats = [];
     // Silent-hook window: rows already show the finished bell (PR #486) — the
     // badge must not keep a running spinner for the same chat.
     chatList.forEach(function(c){
-        if ((isChatActivelyRunning(c.id) || chatHasRunningSubAgents(c.id)) &&
-            !(typeof _isChatInSilentHook === 'function' && _isChatInSilentHook(c.id))) runningChats++;
+        if (_isChatShownRunning(c.id) &&
+            !(typeof _isChatInSilentHook === 'function' && _isChatInSilentHook(c.id))) { runningChats++; shownChats.push(c.id); }
     });
     var count = list.length + chatList.length;
     var running = getRunningActionsCount() + runningChats;
@@ -3173,8 +3262,13 @@ function renderJobsBadge() {
     var reviewTitle = unseen.count ? tn(unseen.count, '{count} finished chat to review', '{count} finished chats to review') : '';
     var badgeTitle = (jobsTitle && reviewTitle) ? t('{jobs} — {review}', { jobs: jobsTitle, review: reviewTitle }) : (jobsTitle || reviewTitle);
     // Detect the running→done transition so we can fire a one-shot finish pulse.
-    var justFinished = (_prevAggregateState === 'running' && (agg === 'done' || agg === 'idle'));
+    var justFinished = (_prevAggregateState === 'running' && (agg === 'done' || agg === 'idle')) &&
+        (_prevShownRunning.chats.some(function(id) { return !(typeof isChatPaused === 'function' && isChatPaused(id)); }) ||
+         _prevShownRunning.actions.some(function(id) { return !_isActionPaused(activeActions[id]); }));
     _prevAggregateState = agg;
+    _prevShownRunning = { chats: shownChats, actions: list.filter(function(a) {
+        return (a.state === 'running' || a.state === 'waiting') && !_isActionPaused(a);
+    }).map(function(a) { return a.actionId; }) };
     badges.forEach(function(badge) {
         // The jobs badge is ALWAYS visible: it is the launcher for the
         // Active / Recent / Done chats popup, so it must stay reachable even
@@ -3529,10 +3623,7 @@ function _jobsChatState(chatId) {
     if (_cardSt === 'stuck' || _cardSt === 'needs_input' || _cardSt === 'needs_permission') return 'attention';
     // A run that only executes silent after-response hooks counts as finished
     // for display — the user's answer is already there (see _silentHookChats).
-    var running = (typeof isChatActivelyRunning === 'function') &&
-        ((isChatActivelyRunning(chatId) && !_isChatInSilentHook(chatId)) || chatHasRunningSubAgents(chatId));
-    var paused = (typeof isChatPaused === 'function') ? isChatPaused(chatId) : false;
-    if (running && !paused) return 'running';
+    if (typeof _isChatShownRunning === 'function' && _isChatShownRunning(chatId)) return 'running';
     // User-paused chat (Pause button): amber Paused state until resumed — both
     // during the abort window (running && paused) and after the loop exits
     // (!running && paused). _isChatUserPaused requires the persisted

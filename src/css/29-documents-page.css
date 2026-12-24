@@ -166,6 +166,8 @@
 .sdoc-file-item { cursor: pointer; min-width: 0; }
 .sdoc-file-item .sdoc-lib-stat { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .sdoc-file-item:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+/* Open in folder (chat file card): the file's row, for a moment */
+.sdoc-file-item.sdoc-reveal { outline: 2px solid var(--primary); outline-offset: -2px; background: var(--primary-lighter); }
 /* Gallery: folder and file cards share one anatomy (meta right under the title, actions at the bottom);
    .sdoc-lib-info's flex: 1 would otherwise hand the stretched height to the title and push a folder's meta down */
 .layout-gallery .sdoc-file-item .sdoc-lib-info { flex: 0 0 auto; }

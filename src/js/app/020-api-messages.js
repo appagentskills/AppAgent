@@ -591,9 +591,18 @@ function togglePause() {
     // that pause/resume independently do NOT touch the global — their loops only
     // consult `pausedChats[chatId]` via `isChatPaused`.
     paused = nowPaused;
+    // pauseAction also stamps a persisted action._isPaused. Clear it on resume, or
+    // the next panel reload re-pauses this chat from it (hydrate in tools/120).
+    if (!nowPaused && typeof _clearStaleActionPause === 'function') _clearStaleActionPause(chatId);
     syncPauseButtonUI(chatId);
     // CHAT-CONTROLS SSOT: repaint visibility from state (an idle paused chat shows Resume).
     if (typeof syncChatControlsUI === 'function') syncChatControlsUI(chatId);
+    // Repaint the header pill + open dropdown now, on pause and resume alike: a
+    // subs-only pause has no run of this chat whose end would do it.
+    if (typeof renderJobsBadge === 'function') { try { renderJobsBadge(); } catch (e) {} }
+    if (typeof _getOpenJobsDropdown === 'function' && typeof renderJobsDropdown === 'function') {
+        try { var _jdPause = _getOpenJobsDropdown(); if (_jdPause) renderJobsDropdown(_jdPause); } catch (e) {}
+    }
 
     if (nowPaused) {
         // Stop the in-flight stream / tool immediately so Pause feels responsive.
@@ -921,7 +930,7 @@ var _AUX_ROLES_FOR_INTERRUPTION = ['screenshot', 'pdf', 'file', 'context', 'brow
 // answer-card results in the walk-back so they don't read as an interrupted
 // run; placeholders (`_placeholder: true`, hook never actually ran) still
 // count as interruption.
-var _ANSWER_CARD_TOOLS_FOR_INTERRUPTION = { set_chat_title: true, set_tldr: true, set_links: true, set_caveat: true };
+var _ANSWER_CARD_TOOLS_FOR_INTERRUPTION = { set_chat_title: true, set_tldr: true, set_links: true, set_caveat: true, set_followups: true };
 function isChatInterrupted(chat) {
     if (!chat || !chat.id || !Array.isArray(chat.messages) || chat.messages.length === 0) return false;
     if (typeof runningChatIds !== 'undefined' && runningChatIds[chat.id]) return false;
@@ -932,6 +941,8 @@ function isChatInterrupted(chat) {
     var lastIdx = msgs.length - 1;
     while (lastIdx >= 0) {
         var _wm = msgs[lastIdx];
+        // Settled partial reply (030 _settleInterruptedReply) with no continuation yet.
+        if (_wm._interruptedReply === true) return true;
         if (_AUX_ROLES_FOR_INTERRUPTION.indexOf(_wm.role) >= 0) { lastIdx--; continue; }
         // Only skip GENUINE results: abandoned/interrupted markers (written by
         // recordToolResult on pause/interrupt, which deletes _placeholder) start

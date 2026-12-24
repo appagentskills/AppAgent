@@ -56,7 +56,7 @@ describe('H19a rejected update_action_state never renders as the card state', fu
         var m = await loadActions();
         m.__scope.chats.r3 = { id: 'r3', messages: [
             { role: 'assistant', content: '', tool_calls: [uasCall('p', { state: 'done' })] },
-            { role: 'tool', tool_call_id: 'p', content: '[Tool call pending — agent runtime restarted before result]', _placeholder: true }
+            { role: 'tool', tool_call_id: 'p', content: '[Tool call pending — no result was recorded]', _placeholder: true }
         ] };
         assert.strictEqual(m.getChatProgressStateFor('r3'), null);
         assert.strictEqual(m.getChatProgressStateFor('r3', 'p').state, 'done', 'includeToolCallId still marks the in-flight call');

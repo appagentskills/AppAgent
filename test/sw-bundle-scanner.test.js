@@ -7,6 +7,31 @@ var swScanner = new Function(swScannerSource.slice(swScannerStart, swScannerEnd)
     '\nreturn { scan: scanSwBundleGaps, mask: _swScannerStripCommentsAndStrings };')();
 function swGapNames(src) { return swScanner.scan(src).gaps.map(function(g) { return g.name; }); }
 
+// The worker bundle in the order build/build.js concatenates it (its own file list and sort).
+async function swAssembleBundle() {
+    var start = swScannerSource.indexOf('const WORKER_JS_TIERS =');
+    var end = swScannerSource.indexOf('function concatFiles(', start);
+    if (start < 0 || end < 0) throw new Error('worker bundle file list not found in build/build.js');
+    var ls = await executeTool('workspace', { action: 'ls', path: 'src/js/worker' });
+    if (!ls || !ls.success) throw new Error('worker tier listing failed: ' + (ls && ls.error));
+    // Modified files are listed as 'name.js *'.
+    var workerFiles = ls.entries.map(function(n) { return n.split(' ')[0]; }).filter(function(n) { return /\.js$/.test(n); }).sort().map(function(n) { return 'js/worker/' + n; });
+    var files = new Function('path', 'getOrderedFiles', swScannerSource.slice(start, end) + '\nreturn getWorkerBundleFiles();')(
+        { join: function() { return Array.prototype.join.call(arguments, '/'); } }, function() { return workerFiles; });
+    var parts = [];
+    for (var f of files) parts.push(await loadFile('src/' + f));
+    return { files: files, src: parts.join('\n') };
+}
+
+describe('assembled SW bundle', function() {
+    test('every called identifier is declared, as npm run build requires', async function() {
+        var bundle = await swAssembleBundle();
+        assert.ok(bundle.files.indexOf('js/worker/020-page-stubs.js') !== -1, 'worker tier is in the bundle');
+        assert.ok(bundle.files.indexOf('js/tools/110-smart-documents.js') !== -1, 'shared files are in the bundle');
+        assert.deepStrictEqual(swGapNames(bundle.src), []);
+    }, {tags: ['unit']});
+});
+
 describe('SW bundle scanner regex masking', function() {
     test('HTTP capture group is data, not a free call', function() {
         var src = String.raw`var hm = /HTTP (\d{3})/.exec(s), code = hm ? +hm[1] : 0;`;

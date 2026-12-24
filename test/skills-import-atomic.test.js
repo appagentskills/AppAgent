@@ -136,9 +136,59 @@ function assertOldIntact(L) {
     assert.strictEqual(L.g.skills.demo.body, 'old body', 'in-memory skill not swapped');
     assert.ok(L.g.activeSkills.demo && L.g.activeSkills.demo.xmlBackups[XKEY] === 'ver1', 'skill still active');
     assert.strictEqual(L.g.getVersionXml.calls.length + L.g.uploadXml.calls.length, 0, 'no remote XML revert');
-    assert.strictEqual(L.g.setSetting.calls.length, 0, 'active state not rewritten');
+    // A new sibling skill may be activated by the same import; the old entry must survive it.
+    L.g.setSetting.calls.forEach(function(c) { assert.match(JSON.stringify(c), /"demo":\{"xmlBackups":\{[^}]*"ver1"/, 'old active entry kept'); });
 }
 function lastSnack(L) { return L.snack.calls[L.snack.calls.length - 1] || []; }
+
+describe('imported skills: new ones are activated, except those with XML', function() {
+    var opts = { tags: ['unit'], timeout: 5000 };
+    var XML = '<sys_script_include action="INSERT_OR_UPDATE"><sys_id>' + 'a'.repeat(32) + '</sys_id></sys_script_include>';
+    function xml(id) { return { id: id, body: 'b', assets: [{ filename: 'r.xml', type: 'xml', content: XML }] }; }
+    function remote(L) { return L.g.getVersionXml.calls.length + L.g.uploadXml.calls.length; }
+
+    test('JSON: plain skill active, XML skill inactive with a notice and no upload', async function() {
+        var L = await load();
+        await importJson(L, [{ id: 'plain', body: 'b' }, xml('withxml')]);
+        assert.ok(L.g.activeSkills.plain);
+        assert.ok(L.db.data.skills.withxml && !L.g.activeSkills.withxml);
+        assert.strictEqual(remote(L), 0);
+        assert.match(lastSnack(L)[0], /Activate Skill \(XML\): withxml$/);
+        assert.strictEqual(lastSnack(L)[1], 'warning');
+    }, opts);
+    test('folder: same rule', async function() {
+        var L = await load(function(g) {
+            g.window.showDirectoryPicker = async function() {
+                return fdir('root', { plain: fdir('plain', { 'SKILL.md': '---\nname: plain\n---\nb', 'a.md': 'a' }),
+                    withxml: fdir('withxml', { 'SKILL.md': '---\nname: withxml\n---\nb', 'r.xml': XML }) });
+            };
+        });
+        await L.m.importSkillsFromFolder();
+        assert.ok(L.g.activeSkills.plain && !L.g.activeSkills.withxml);
+        assert.strictEqual(remote(L), 0);
+        assert.match(lastSnack(L)[0], /Activate Skill \(XML\): withxml$/);
+    }, opts);
+    test('overwriting an inactive skill leaves it inactive', async function() {
+        var L = await load(function(g) { delete g.activeSkills.demo; });
+        await importJson(L, { id: 'demo', body: 'new body' });
+        assert.strictEqual(L.g.skills.demo.body, 'new body');
+        assert.deepStrictEqual(Object.keys(L.g.activeSkills), []);
+        assert.strictEqual(lastSnack(L)[1], 'success');
+    }, opts);
+    test('a repeated id whose last copy has XML is not activated or uploaded', async function() {
+        var L = await load();
+        await importJson(L, [{ id: 'twice', body: 'b' }, xml('twice')]);
+        assert.ok(L.g.skills.twice && !L.g.activeSkills.twice);
+        assert.strictEqual(remote(L), 0);
+    }, opts);
+    test('activation failure is shown and the skill stays saved', async function() {
+        var L = await load();
+        await importJson(L, { id: 'broken', body: 'b', assets: [{ filename: 't.js', type: 'js', content: 'var TOOL_DEFINITION = {\n  bad bad\n};' }] });
+        assert.ok(L.db.data.skills.broken && !L.g.activeSkills.broken);
+        assert.match(lastSnack(L)[0], /activation failed: broken: Failed to load tools/);
+        assert.strictEqual(lastSnack(L)[1], 'warning');
+    }, opts);
+});
 
 describe('S0B-08 skill import is atomic (write-then-swap)', function() {
     test('failed import leaves the old skill and assets intact', async function() {

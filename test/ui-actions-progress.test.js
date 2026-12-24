@@ -361,6 +361,66 @@ describe('ui actions › Progress sidebar timeline (renderActionUpdatesSection)'
         var broken = { messages: [{ role: 'assistant', tool_calls: [{ id: 'z', function: { name: 'update_action_state', arguments: '{"state":' } }] }, { role: 'tool', tool_call_id: 'z' }] };
         assert.strictEqual(m.renderActionUpdatesSection(broken), '');
     }, { tags: ['unit'] });
+    function liveCard(m, live, subs, update, calls) {
+        m.__scope.isChatRunning = function() { return live; };
+        m.__scope._subAgents = subs ? { s1: { state: 'running', parent_chat_id: 'cx' } } : {};
+        var chat = uasChat([Object.assign({ state: 'running', label: 'L', status_message: 'Updating the progress card' }, update)]);
+        chat.id = 'cx';
+        if (calls) chat.messages.push({ role: 'assistant', tool_calls: calls.map(function(c, i) { return { id: 'r' + i, function: { name: c[0], arguments: JSON.stringify({ status_message: c[1] }) } }; }) });
+        return U.frag(m.renderActionUpdatesSection(chat)).querySelector('.action-updates');
+    }
+    test('header shows the agent icon for every enum value, lightning otherwise', async function() {
+        var m = track(await load()), I = m.UI_ICONS;
+        var def = (await loadModules(['src/js/core/080-tools.js'], { lenient: true, globals: { window: fakeWindow() } })).TOOLS.find(function(x) { return x.function.name === 'update_action_state'; });
+        var names = def.function.parameters.properties.icon.enum;
+        assert.deepStrictEqual(names.slice().sort(), m.ALLOWED_ACTION_ICONS.slice().sort());
+        names.forEach(function(n) {
+            assert.ok(I[n], n);
+            iconEq(liveCard(m, true, false, { icon: n }).querySelector('.action-updates-icon'), I[n], n);
+            iconEq(liveCard(m, false, false, { icon: n, state: 'done' }).querySelector('.action-updates-icon'), n === 'spinner' ? I.zap : I[n], n + ' done');
+        });
+        [undefined, 'hax', 'constructor'].forEach(function(n) { iconEq(liveCard(m, true, false, { icon: n }).querySelector('.action-updates-icon'), I.zap, String(n)); });
+    }, { tags: ['unit'] });
+    test('live activity line follows the latest real call, not bookkeeping tools', async function() {
+        var m = track(await load());
+        function line(live, update, calls) { var el = liveCard(m, live, false, update, calls).querySelector('.action-update-statusmsg'); return el && el.textContent; }
+        var calls = [['web_fetch', 'Reading <b>docs</b>'], ['update_action_state', 'Card'], ['set_tldr', 'Hook']];
+        assert.strictEqual(line(true, {}, calls), 'Reading <b>docs</b>');
+        assert.strictEqual(line(true, {}), 'Updating the progress card', 'fallback');
+        assert.strictEqual(line(false, {}, calls), null, 'nothing current when dormant');
+        assert.strictEqual(line(true, { state: 'done', status_message: 'All done' }, calls), 'All done', 'terminal keeps its own text');
+    }, { tags: ['unit'] });
+    test('live activity is patched in place', async function() {
+        var m = track(await load());
+        var dom = await U.mountDom({ html: '<div class="action-updates"><div class="action-update-statusmsg" data-live>Old</div></div>' });
+        m.__scope.currentChatId = 'cx';
+        m.__scope.chats = { cx: { id: 'cx', messages: [{ role: 'user' }, { role: 'assistant', isStreaming: true, tool_calls: [{ function: { name: 'web_fetch', arguments: '{"status_message":"New step","url":"ht' } }] }] } };
+        var el = dom.$('.action-update-statusmsg');
+        m.updateProgressCardActivity('other'); assert.strictEqual(el.textContent, 'Old');
+        m.updateProgressCardActivity('cx'); assert.strictEqual(el.textContent, 'New step');
+    }, { tags: ['unit'] });
+    test('dormant non-terminal card is static; waiting only while sub-agents run', async function() {
+        var m = track(await load()), I = m.UI_ICONS, tasks = { tasks: [{ label: 'a', status: 'running' }] };
+        var idle = liveCard(m, false, false, tasks);
+        assert.strictEqual(idle.getAttribute('data-last-state'), 'idle');
+        iconEq(idle.querySelector('.action-update-task-icon'), I.clock, 'no spinner');
+        assert.ok(idle.querySelector('.action-update-task.status-running'), 'task status not rewritten');
+        assert.strictEqual(liveCard(m, false, true, tasks).getAttribute('data-last-state'), 'waiting');
+        assert.strictEqual(liveCard(m, false, false, { state: 'waiting' }).getAttribute('data-last-state'), 'idle');
+        assert.strictEqual(liveCard(m, false, true, { state: 'done' }).getAttribute('data-last-state'), 'done');
+        iconEq(liveCard(m, true, false, tasks).querySelector('.action-update-task-icon'), I.spinner, 'live spinner');
+        iconEq(liveCard(m, false, false, { icon: 'spinner' }).querySelector('.action-updates-icon'), I.zap, 'stopped card header does not spin');
+        iconEq(liveCard(m, true, false, { icon: 'spinner' }).querySelector('.action-updates-icon'), I.spinner, 'live card header spins');
+    }, { tags: ['unit'] });
+    test('a chat held during a reconnect still renders as live, idle once released', async function() {
+        var m = track(await load()), held = true;
+        m.__scope.isChatControlsHeld = function(id) { return held && id === 'cx'; };
+        var card = liveCard(m, false, false, {}, [['web_fetch', 'Reading docs']]);
+        assert.strictEqual(card.getAttribute('data-last-state'), 'running');
+        assert.strictEqual(card.querySelector('.action-update-statusmsg[data-live]').textContent, 'Reading docs');
+        held = false;
+        assert.strictEqual(liveCard(m, false, false).getAttribute('data-last-state'), 'idle');
+    }, { tags: ['unit'] });
     test('card: header, badge label per state, label, status message, task list icons', async function() {
         var m = track(await load()), I = m.UI_ICONS;
         var exp = { running: 'RUNNING', stuck: 'STUCK', waiting: 'WAITING FOR SUB-AGENTS', pr_opened: 'PR OPENED', finished_with_caveat: 'FINISHED WITH CAVEAT', error: 'ERROR' };

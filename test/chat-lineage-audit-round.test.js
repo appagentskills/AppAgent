@@ -4,6 +4,7 @@
 var T = { tags: ['unit'], timeout: 8000 };
 var quiet = { log: function() {}, warn: function() {}, error: function() {}, info: function() {} };
 var EX = await runFile('test/extract.js', { i18n: false });
+var contextSrc = cutFns(await loadFile('src/js/core/030-config.js'), ['committedContextUsage']) + '\n';
 function cutFns(src, names) {
     var mask = EX.codeMask(src);
     return names.map(function(n) {
@@ -186,7 +187,7 @@ describe('lineage audit round', function() {
                 chats: { c1: chat, B: {} }, currentChatId: 'c1',
                 getAssumedContextTokens: function() { return 200000; }, composerDraftTokens: function() { return 0; }
             };
-            new Function('env', 'with (env) {\n' + i18n + '\n' + th + '\n' + cutFns(src170, ['continueChatBlockReason']) + '\n' + cutFns(src240, ['updateContextIndicator']) + '\nreturn updateContextIndicator;\n}')(env)();
+            new Function('env', 'with (env) {\n' + i18n + '\n' + th + '\n' + cutFns(src170, ['continueChatBlockReason']) + '\n' + contextSrc + cutFns(src240, ['updateContextIndicator']) + '\nreturn updateContextIndicator;\n}')(env)();
             return els;
         }
         var plain = run({});

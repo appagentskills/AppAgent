@@ -428,7 +428,7 @@ describe('F6 boot crumbs (page): call sites', function() {
             iDone = src.indexOf("appBootCrumb('boot-complete'");
         assert.ok(src.indexOf('await SubAgents.loadAll()') < iSub && iSub < src.indexOf('cleanupStaleWorkspaces();', src.indexOf('await SubAgents.loadAll()')),
             'post-subagents right after the SubAgents.loadAll block');
-        var before = src.slice(iRender - 300, iRender);
+        var before = src.slice(iSub, iRender);
         assert.ok(before.indexOf('renderChatList();') >= 0 && before.indexOf('updateModelDisplay();') >= 0, 'post-render follows the first render');
         assert.ok(iRender < src.indexOf('var deepLinkChatId'), 'post-render precedes the chat deep-link');
         assert.ok(iSub < iRender && iRender < iDone, 'boot order');

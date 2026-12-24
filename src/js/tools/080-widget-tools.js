@@ -1257,33 +1257,30 @@ async function executeManageSkill(args) {
 
         // Activate the freshly created skill by default so its knowledge (and any
         // tools added afterwards) is immediately available to the agent without a
-        // separate activate call.
-        var activated = false;
-        var activateDisabled = (typeof getDisabledTools === 'function') && getDisabledTools().indexOf('manage_skill:activate') !== -1;
-        if (!activateDisabled) {
-            try {
-                if (typeof activateSkill === 'function') {
-                    var activation = await activateSkill(id);
-                    activated = !!(activation && activation.success);
-                }
-            } catch (e) {
-                console.warn('Auto-activation of created skill failed:', e);
-            }
+        // separate activate call. Deliberately independent of the
+        // 'manage_skill:activate' capability, which gates only the explicit action.
+        var activated = false, activationError = '';
+        try {
+            var activation = await activateSkill(id);
+            activated = !!(activation && activation.success);
+            if (!activated) activationError = (activation && activation.error) || 'Activation failed';
+        } catch (e) {
+            activationError = (e && e.message) || String(e);
         }
 
         renderSkillsList();
         if (sanitizedActions.length && typeof renderAllActionPlacements === 'function') {
             renderAllActionPlacements();
         }
-        return {
+        var created = {
             success: true,
             skill_id: id,
             activated: activated,
-            message: (activateDisabled
-                ? 'Skill created (left inactive — Activate Skill capability is disabled): ' + name
-                : 'Skill created' + (activated ? ' and activated' : '') + ': ' + name) + (sanitizedActions.length ? ' (' + sanitizedActions.length + ' action' + (sanitizedActions.length === 1 ? '' : 's') + ')' : ''),
+            message: 'Skill created' + (activated ? ' and activated' : ' but activation failed') + ': ' + name + (sanitizedActions.length ? ' (' + sanitizedActions.length + ' action' + (sanitizedActions.length === 1 ? '' : 's') + ')' : ''),
             actions: sanitizedActions
         };
+        if (activationError) created.activation_error = activationError;
+        return created;
     }
     
     if (!skillId) return { success: false, error: 'skill_id is required for action: ' + action };

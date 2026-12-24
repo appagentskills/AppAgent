@@ -42,6 +42,24 @@
 .caveat-card-text .md-paragraph { margin: 0; }
 @media (max-width: 768px) { .caveat-card { margin-inline-end: 0; } }
 
+/* Follow-up buttons (autoFollowups hook) — below the cards of the latest answer */
+.followups { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-block: var(--space-6) var(--space-2); margin-inline: 0 20%; }
+.followup-btn { max-width: 100%; padding: var(--space-3) var(--space-6); background: var(--bg-white); color: var(--text-primary); border: 1px solid var(--border); border-radius: var(--radius-md); font: inherit; font-size: var(--text-body-sm); line-height: var(--leading-normal); text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.followup-btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+.followup-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.followup-btn:disabled { opacity: 0.6; cursor: default; }
+@media (max-width: 768px) { .followups { margin-inline-end: 0; } }
+
+/* Turn-off pencil on the hook cards (hookOffButtonHtml): shown on card hover or keyboard focus */
+.hook-off-btn { position: absolute; top: -11px; inset-inline-end: 14px; display: inline-flex; align-items: center; padding: 4px 8px; background: var(--bg-white); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 999px; cursor: pointer; opacity: 0; transition: opacity 0.15s ease; }
+.hook-off-btn .ui-icon { width: 14px; height: 14px; }
+.hook-off-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.hook-off-btn.is-off { border-style: dashed; color: var(--text-muted); }
+.followups .hook-off-btn { position: static; align-self: center; }
+:is(.tldr-card, .links-card, .caveat-card, .followups):hover .hook-off-btn, .hook-off-btn:focus-visible { opacity: 1; }
+.hook-off-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: none) { .hook-off-btn { opacity: 1; } }
+
 /* Continue-in-a-new-chat lineage banners (ui/170 renderLineageBanner):
    "Continued from ←" at the top of a successor, "Continued in →" at the end
    of the old chat. Tokens only — 01-dark-theme.css remaps them. */

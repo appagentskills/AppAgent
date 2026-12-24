@@ -4,6 +4,7 @@ var hooksEnabled = {
     autoTldr: true, // Hook to ask the agent for a TL;DR card after each answer
     autoLinks: false, // Hook to ask the agent for relevant links after each answer (OFF by default)
     autoCaveat: true, // Hook to let the agent flag a must-read caveat/warning after an answer
+    autoFollowups: true, // Hook to let the agent offer follow-up prompt buttons after an answer
     autoProgress: true, // Hook to ask the agent to finalize the chat progress card (update_action_state terminal state)
     showHookMessages: false // Show hook messages in chat UI
 };
@@ -70,6 +71,8 @@ async function loadHooksSettings() {
         if (hooksEnabled.autoLinks === undefined) hooksEnabled.autoLinks = false;
         // Migration: autoCaveat was added later — default ON for existing users.
         if (hooksEnabled.autoCaveat === undefined) hooksEnabled.autoCaveat = true;
+        // Migration: autoFollowups was added later — default ON for existing users.
+        if (hooksEnabled.autoFollowups === undefined) hooksEnabled.autoFollowups = true;
         // Migration: autoProgress was added later — default ON for existing users.
         if (hooksEnabled.autoProgress === undefined) hooksEnabled.autoProgress = true;
     }
@@ -93,6 +96,14 @@ async function toggleHook(hookName) {
     // ui-tier callee (ui/040-tools-settings.js) — typeof-guarded like every
     // other cross-tier call from core (flux audit: layering).
     if (typeof renderSettingsPage === 'function') renderSettingsPage();
+}
+
+// Off only (unlike toggleHook): a card that is out of date can never re-enable its hook.
+// Reload first: another open page may have changed the other hooks since this one started.
+async function turnOffHook(hookName) {
+    await loadHooksSettings();
+    hooksEnabled[hookName] = false;
+    await saveHooksSettings();
 }
 
 // The after-response hook implementations (executeAfterResponseHooks /

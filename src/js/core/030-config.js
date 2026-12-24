@@ -1423,10 +1423,10 @@ var SUBAGENT_NUDGE_TOKEN_THRESHOLD = 70000;
 // these flags so it can be turned on/off from Settings without a rebuild.
 // Hydrated from the IDB settings store ('p4_<NAME>') by
 // loadAssumedContextTokens() — page boot, SW boot and the SW run-agent gate.
-// Until hydration, the default (OFF) applies.
+// Until hydration, and when nothing is saved, the default below applies.
 var P4_FLAG_DEFAULTS = {
     P4_OFFSCREEN_SELF_HEAL: false,      // #1  offscreen zombie self-heal
-    P4_SUB_SATURATION_HARDSTOP: false,  // #3  sub-agent saturation hard-stop / auto-handoff
+    P4_SUB_SATURATION_HARDSTOP: true,   // #3  sub-agent saturation hard-stop / auto-handoff
     P4_BOOT_PLACEHOLDER_SWEEP: false,   // #6a SW boot sweep of stranded tool placeholders
     P4_ACTION_WATCHDOG: false           // #6b action never-started boot re-kick
 };

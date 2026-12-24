@@ -46,7 +46,7 @@ async function _rig(chat, replies, providerExtra) {
         AgentEvents: { emit: function(n, d) { if (n === 'error') errors.push(d.error.message); } },
         getProviderById: function() { return provider; }, resolveChatProviderName: function() { return 'fixture'; }, currentProvider: 'fixture',
         assertAnthropicShape: function() { return null; }, _redactSecretToolCalls: function() {}, _isEmptyAssistantTurn: function() { return false; },
-        flushPendingInjection: function() { return false; }, resetChatReasoning: wire.resetChatReasoning, callLLMStreaming: wire.callLLMStreaming,
+        flushPendingInjection: function() { return false; }, maybePushContextNotice: function() { return null; }, resetChatReasoning: wire.resetChatReasoning, callLLMStreaming: wire.callLLMStreaming,
         console: Object.assign({}, console, { error: function() {}, warn: function() {} })
     } });
     await ns.drive(chat);

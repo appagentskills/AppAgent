@@ -52,6 +52,7 @@ function getEnabledTools(chatId, opts) {
         if (name === 'set_tldr' && !hooksEnabled.autoTldr) return false;
         if (name === 'set_links' && !hooksEnabled.autoLinks) return false;
         if (name === 'set_caveat' && !hooksEnabled.autoCaveat) return false;
+        if (name === 'set_followups' && !hooksEnabled.autoFollowups) return false;
         // runtime_inspect is dev-mode-only: hidden from the LLM unless the
         // panel pushed dev-mode active ('dev-mode' case in 130-port-bridge.js).
         // Keep in sync with the page twin in src/js/ui/140-dropdowns.js.
@@ -132,6 +133,7 @@ function getEnabledTools(chatId, opts) {
     if (typeof prepareToolsForRequest === 'function') {
         allTools = prepareToolsForRequest(allTools, _deferredActive);
     }
+    if (typeof putStatusMessageFirst === 'function') allTools = putStatusMessageFirst(allTools); // core/078, shared by both twins
 
     // Cache control: anthropic-style trailing cache point so the tools
     // block hits the prompt cache. Matches the page-side getEnabledTools.

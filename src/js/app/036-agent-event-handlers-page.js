@@ -117,6 +117,8 @@ AgentEvents.on('runStarted', function(e) {
     if (typeof chats !== 'undefined' && chats[chatId] && typeof dispatchChatMeta === 'function') {
         dispatchChatMeta(chatId, { _lastApiError: null });
     }
+    // A run started by sending a message cleared only the chat's pause flag.
+    if (typeof _clearStaleActionPause === 'function') _clearStaleActionPause(chatId);
     if (typeof renderChatList === 'function') renderChatList();
     if (typeof renderJobsBadge === 'function') renderJobsBadge();
     if (typeof _getOpenJobsDropdown === 'function' && typeof renderJobsDropdown === 'function') { var _jdStart = _getOpenJobsDropdown(); if (_jdStart) renderJobsDropdown(_jdStart); }
@@ -271,6 +273,9 @@ AgentEvents.on('toolCallStarted', function(e) {
     // pending-tool resume in 030-agent-loop.js).
     _flushFinalizedStreamingText(e.chatId);
     showSpinner(t('Executing {tool}...', { tool: t(String(e.displayName)) }), e.chatId, { phase: 'tool', tool: e.name });
+    // The last streamed delta can precede this call: sync the Progress card line.
+    if (typeof _isChatInSilentHook === 'function' && _isChatInSilentHook(e.chatId)) return;
+    if (typeof updateProgressCardActivity === 'function') updateProgressCardActivity(e.chatId);
 });
 
 AgentEvents.on('toolCallResult', function(e) {
@@ -406,6 +411,57 @@ var _transportCountdownTimers = {}; // per-chat countdown intervals (one global 
 // the transport recovers. 250-message-render.js consults _transportStatusText
 // when computing the status line so re-renders during backoff keep the
 // message instead of resetting it to "Thinking…".
+// Presentation only: keep estimates off the assistant row and out of storage.
+var _thinkingProgress = new Map();
+function _thinkingProgressText(id) {
+    var entry = _thinkingProgress.get(id);
+    return entry && entry.label;
+}
+function _clearThinkingProgress(e) {
+    var id = e && e.chatId;
+    var previous = _thinkingProgress.get(id);
+    if (!previous) return;
+    _thinkingProgress.delete(id);
+    if (previous.superseded) return;
+    if (id !== currentChatId) return;
+    var el = document.querySelector('.compact-tools-area.streaming .compact-tools-status, .thinking.active .thinking-status');
+    if (el && el.textContent === previous.label) el.textContent = previous.restore ?? t('Thinking…');
+}
+['assistantMessageStarted', 'assistantMessage', 'streamAborted', 'runFinished', 'runCrashed', 'llmTransportStatus'].forEach(function(type) {
+    AgentEvents.on(type, _clearThinkingProgress);
+});
+AgentEvents.on('thinkingProgress', function(e) {
+    if (!e || !e.chatId) return;
+    if (!e.total) return _clearThinkingProgress(e);
+    var label = t('Thinking…') + ' ~' + tn(e.total, '{count} token', '{count} tokens');
+    var previous = _thinkingProgress.get(e.chatId);
+    var el = e.chatId === currentChatId && document.querySelector('.compact-tools-area.streaming .compact-tools-status, .thinking.active .thinking-status');
+    // A newer tool/transport status owns the line. Ignore late estimates until reset.
+    if (previous && (previous.superseded || (el && previous.painted && el.textContent !== previous.label))) {
+        _thinkingProgress.set(e.chatId, { superseded: true });
+        return;
+    }
+    // Compact header: the block's last status_message stays; thinking only fills an
+    // empty line. Repaint it in case a finished transport wait left its text there.
+    var status = el && el.getAttribute && el.getAttribute('data-status');
+    if (status) {
+        if (!_transportStatusText(e.chatId)) el.textContent = status;
+        _thinkingProgress.set(e.chatId, { superseded: true });
+        return;
+    }
+    var restore = previous && previous.restore;
+    if (el && (!previous || (!previous.painted && el.textContent !== previous.label))) restore = el.textContent;
+    _thinkingProgress.set(e.chatId, { label: label, restore: restore, painted: !!el || !!(previous && previous.painted) });
+    if (el) el.textContent = label;
+});
+
+// The Progress card reads whether the chat is live, so repaint it when that flips.
+['runStarted', 'runFinished', 'runCrashed'].forEach(function(type) {
+    AgentEvents.on(type, function(e) {
+        if (e && e.chatId && typeof refreshProgressCard === 'function') refreshProgressCard(e.chatId);
+    });
+});
+
 var _transportInlineStatus = {};
 function _transportStatusText(chatId) {
     var ent = chatId && _transportInlineStatus[chatId];
@@ -1083,6 +1139,15 @@ AgentEvents.on('linksChanged', function(e) {
 AgentEvents.on('caveatChanged', function(e) {
     if (!e || !e.chatId || !e.caveat) return;
     _mirrorAnswerCard(e.chatId, 'caveat', e.caveat, e);
+    if (e.chatId === currentChatId && typeof renderMessages === 'function') {
+        try { renderMessages(); } catch (err) {}
+    }
+});
+
+// followupsChanged: set_followups attached follow-up prompts to the final answer.
+AgentEvents.on('followupsChanged', function(e) {
+    if (!e || !e.chatId || !Array.isArray(e.followups)) return;
+    _mirrorAnswerCard(e.chatId, 'followups', e.followups, e);
     if (e.chatId === currentChatId && typeof renderMessages === 'function') {
         try { renderMessages(); } catch (err) {}
     }

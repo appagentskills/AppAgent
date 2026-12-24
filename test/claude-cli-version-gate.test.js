@@ -46,6 +46,12 @@ async function loadThinkingModule() {
 var GATE_BODY = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', error_code: 'claude_code_version_too_old', message: 'Claude Code 2.1.257 does not support this model; version 2.1.280 or newer is required.' } });
 
 describe('claude-cli version gate helpers', function() {
+    test('thinking count beta limited to Opus and Sonnet 5.6+', async function() {
+        var api = await loadThinkingModule();
+        ['opus-5-6', 'sonnet-5.6', 'opus-5-5', 'sonnet-5-5', 'haiku-5-6', 'fable-5-1'].forEach(function(model, i) {
+            assert.strictEqual(api.betas('claude-' + model).split(',').includes('thinking-token-count-2026-05-13'), i < 2, model);
+        });
+    });
     test('compareSemver orders numerically, not lexically', async function() {
         var m = (await loadGateModule()).api;
         assert.strictEqual(m.compareSemver('2.1.280', '2.1.257'), 1);

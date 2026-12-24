@@ -461,7 +461,10 @@ describe('continue in a new chat: phase 1 handoff', function() {
 
         // The drain actually uses the idle flush before scheduling the follow-up run.
         var src030 = await loadFile('src/js/app/030-agent-loop.js');
-        assert.ok(/flushPendingInjection\(chat, \{ idle: true \}\)\) \{\s*saveChatsToStorage\(\);[\s\S]{0,300}_followUpScheduled = true;/.test(src030),
-            'REG391-2 drain flushes idle, then saves (durability), before scheduling the follow-up');
+        // The flush + save pair lives in commitIdleInjection (#1456): check the helper, then its use in the drain.
+        assert.ok(/function commitIdleInjection\(\) \{\s*if \(!flushPendingInjection\(chat, \{ idle: true \}\)\) return;\s*saveChatsToStorage\(\);/.test(src030),
+            'REG391-2 commitIdleInjection flushes idle, then saves (durability)');
+        assert.ok(/commitIdleInjection\(\);\s*_followUpScheduled = true;[\s\S]{0,120}return runAgent\(streamingChatId\);/.test(src030),
+            'REG391-2 drain commits the idle flush before scheduling the follow-up');
     }, { tags: ['unit'] });
 });

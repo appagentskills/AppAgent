@@ -93,6 +93,8 @@ var EVENTS_WITH_CHAT_INLINE = {
     // caveatChanged's page handler writes the caveat string onto
     // chats[chatId].messages — a stale mirror would drop the caveat card.
     'caveatChanged': true,
+    // followupsChanged writes the prompts onto chats[chatId].messages too.
+    'followupsChanged': true,
     // STALE-MIRROR-HEAL: terminal events inline the chat so the LAST
     // broadcast of every run always carries the authoritative snapshot.
     // Without this, a page that missed/raced any chat-inlining event during

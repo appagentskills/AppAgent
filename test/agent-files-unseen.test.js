@@ -1,68 +1,75 @@
-describe('Agent Files unseen helpers', function() {
-    var DAY = 86400000, NOW = 1800000000000;
-    async function load() { return loadModules(['src/js/tools/175-agent-files-unseen.js'], { globals: { appStorage: { getItem: function() { return null; }, setItem: function() {} } } }); }
-
-    test('young unopened file is unseen; seen at same mtime is not', async function() {
-        var m = await load();
-        var f = { kind: 'file', path: 'a.md', lastModified: NOW - DAY };
-        assert.strictEqual(m.afIsUnseen(f, {}, NOW), true);
-        assert.strictEqual(m.afIsUnseen(f, { 'a.md': NOW - DAY }, NOW), false);
-        // rewritten after being seen -> unseen again
-        assert.strictEqual(m.afIsUnseen(f, { 'a.md': NOW - 2 * DAY }, NOW), true);
-    }, { tags: ['unit'], timeout: 2000 });
-
-    test('files older than 7 days, directories and missing mtimes are never unseen', async function() {
-        var m = await load();
-        assert.strictEqual(m.afIsUnseen({ kind: 'file', path: 'old', lastModified: NOW - 8 * DAY }, {}, NOW), false);
-        assert.strictEqual(m.afIsUnseen({ kind: 'file', path: 'edge', lastModified: NOW - 7 * DAY }, {}, NOW), false);
-        assert.strictEqual(m.afIsUnseen({ kind: 'directory', path: 'd', lastModified: NOW }, {}, NOW), false);
-        assert.strictEqual(m.afIsUnseen({ kind: 'file', path: 'x' }, {}, NOW), false);
-    }, { tags: ['unit'], timeout: 2000 });
-
-    test('unseen map, folder roll-up and pruning of deleted/aged entries', async function() {
-        var m = await load();
-        var entries = [{ kind: 'directory', path: 'd' }, { kind: 'file', path: 'd/n.txt', lastModified: NOW - DAY }, { kind: 'file', path: 's.txt', lastModified: NOW - DAY }, { kind: 'file', path: 'o.txt', lastModified: NOW - 9 * DAY }];
-        var seen = { 's.txt': NOW, 'gone.txt': NOW, 'o.txt': NOW };
-        var u = m.afUnseenMap(entries, seen, NOW);
-        assert.deepStrictEqual(Object.keys(u), ['d/n.txt']);
-        assert.strictEqual(m.afUnseenUnder(u, 'd'), true);
-        assert.strictEqual(m.afUnseenUnder(u, 'e'), false);
-        assert.strictEqual(m.afUnseenUnder(u, ''), true);
-        assert.strictEqual(m.afUnseenUnder({}, ''), false);
-        assert.deepStrictEqual(m.afPruneSeen(seen, entries, NOW), { 's.txt': NOW });
-    }, { tags: ['unit'], timeout: 2000 });
-
-    function store(init) {
-        var data = { agentFilesSeen: JSON.stringify(init || {}) }, writes = 0;
-        return { data: data, writes: function() { return writes; },
-            api: { getItem: function(k) { return data[k] == null ? null : data[k]; }, setItem: function(k, v) { writes++; data[k] = String(v); } } };
+// Agent Files flags: set only by local_folder write flag:true, stored in
+// chrome.storage.local, removed after 30 days (tools/170 + tools/175).
+describe('Agent Files flags', function() {
+    var DAY = 86400000, T = { tags: ['unit'], timeout: 5000 };
+    function fakeDir() {
+        var kids = {};
+        function get(n, o, make) {
+            if (!kids[n]) { if (!(o && o.create)) { var e = new Error('nf'); e.name = 'NotFoundError'; throw e; } kids[n] = make(); }
+            return kids[n];
+        }
+        return { kind: 'directory',
+            getDirectoryHandle: async function(n, o) { return get(n, o, fakeDir); },
+            getFileHandle: async function(n, o) { return get(n, o, function() {
+                var data = new Uint8Array(0);
+                return { kind: 'file', name: n, getFile: async function() { return new Blob([data]); },
+                    createWritable: async function() { return { write: async function(b) { data = b; }, close: async function() {} }; } };
+            }); },
+            removeEntry: async function(n) { delete kids[n]; } };
     }
-    function loadWith(st, entries, truncated) {
-        return loadModules(['src/js/tools/175-agent-files-unseen.js'], { globals: {
-            appStorage: st.api, LOCAL_FOLDER_VIRTUAL_ID: 'virtual',
-            lfListDir: function() { return Promise.resolve({ entries: entries, truncated: !!truncated }); }
-        } });
+    async function load(flags) {
+        var data = flags ? { agentFileFlags: flags } : {}, root = fakeDir();
+        var chrome = { storage: { local: {
+            get: async function(k) { var o = {}; if (data[k]) o[k] = JSON.parse(JSON.stringify(data[k])); return o; },
+            set: async function(p) { Object.assign(data, p); }
+        } } };
+        var m = await loadModules(['src/js/tools/170-local-folders.js', 'src/js/tools/175-agent-files-unseen.js'], { lenient: true, globals: { chrome: chrome, navigator: {}, document: undefined } });
+        m.lfSetDeps({ getOpfsRoot: async function() { return root; }, newFileId: function() { return 'file_1'; }, registerFile: function() {}, shareFile: async function() { return { success: true, download_url: 'x' }; } });
+        return { m: m, flags: function() { return data.agentFileFlags || {}; } };
     }
 
-    test('afMarkSeen keeps marks written by another panel (no stale cache overwrite)', async function() {
-        var now = Date.now(), st = store({});
-        var m = await loadWith(st, []);
-        m.afMarkSeen('a.md', now - 1000);
-        // another panel writes b.md into the shared storage
-        var other = JSON.parse(st.data.agentFilesSeen); other['b.md'] = now - 500; st.data.agentFilesSeen = JSON.stringify(other);
-        m.afMarkSeen('c.md', now - 100);
-        assert.deepStrictEqual(Object.keys(JSON.parse(st.data.agentFilesSeen)).sort(), ['a.md', 'b.md', 'c.md']);
-    }, { tags: ['unit'], timeout: 2000 });
+    test('a written file is not flagged by default', async function() {
+        var e = await load();
+        var r = await e.m.executeLocalFolder({ action: 'write', path: 'a.md', content: 'x' }, {});
+        assert.strictEqual(r.success, true, JSON.stringify(r));
+        assert.strictEqual(r.flagged, undefined);
+        await e.m.afRefreshUnseen();
+        assert.deepStrictEqual(e.flags(), {});
+        assert.strictEqual(e.m.afHasUnseen(''), false);
+    }, T);
 
-    test('a truncated listing never prunes seen marks; a complete one does', async function() {
-        var now = Date.now(), st = store({ 'kept.md': now - 10, 'gone.md': now - 10 });
-        var m = await loadWith(st, [{ kind: 'file', path: 'kept.md', lastModified: now - 10 }], true);
-        await m.afRefreshUnseen();
-        assert.deepStrictEqual(Object.keys(JSON.parse(st.data.agentFilesSeen)).sort(), ['gone.md', 'kept.md']);
-        assert.strictEqual(st.writes(), 0);
-        var m2 = await loadWith(st, [{ kind: 'file', path: 'kept.md', lastModified: now - 10 }], false);
-        await m2.afRefreshUnseen();
-        assert.deepStrictEqual(Object.keys(JSON.parse(st.data.agentFilesSeen)), ['kept.md']);
-        assert.strictEqual(m2.afHasUnseen(''), false);
-    }, { tags: ['unit'], timeout: 2000 });
+    test('flag:true flags the file and its folder; opening clears it', async function() {
+        var e = await load(), before = Date.now();
+        var r = await e.m.executeLocalFolder({ action: 'write', path: 'out/a.md', content: 'x', flag: true }, { fromSandbox: true });
+        assert.strictEqual(r.flagged, true, JSON.stringify(r));
+        assert.ok(e.flags()['out/a.md'] >= before, 'timestamp stored');
+        await e.m.afRefreshUnseen();
+        assert.strictEqual(e.m.afIsPathUnseen('out/a.md'), true);
+        assert.strictEqual(e.m.afHasUnseen('out'), true);
+        assert.strictEqual(e.m.afHasUnseen('other'), false);
+        await e.m.afMarkSeen('out/a.md');
+        assert.deepStrictEqual(e.flags(), {});
+        assert.strictEqual(e.m.afHasUnseen(''), false);
+    }, T);
+
+    test('deleting a flagged file removes its flag', async function() {
+        var e = await load();
+        await e.m.executeLocalFolder({ action: 'write', path: 'a.md', content: 'x', flag: true }, {});
+        assert.deepStrictEqual(Object.keys(e.flags()), ['a.md']);
+        await e.m.executeLocalFolder({ action: 'delete', path: 'a.md' }, {});
+        assert.deepStrictEqual(e.flags(), {});
+    }, T);
+
+    test('expiry boundary is 30 days; flags without a timestamp are dropped', async function() {
+        var m = (await load()).m, now = 1800000000000;
+        assert.deepStrictEqual(m.lfPruneFlags({ young: now - 30 * DAY + 1, edge: now - 30 * DAY, old: now - 31 * DAY, bare: true, none: null }, now), { young: now - 30 * DAY + 1 });
+    }, T);
+
+    test('a refresh removes expired flags from storage, not only from the UI', async function() {
+        var now = Date.now(), e = await load({ 'old.md': now - 31 * DAY, 'new.md': now - DAY });
+        await e.m.afRefreshUnseen();
+        assert.deepStrictEqual(e.flags(), { 'new.md': now - DAY });
+        assert.strictEqual(e.m.afIsPathUnseen('old.md'), false);
+        assert.strictEqual(e.m.afIsPathUnseen('new.md'), true);
+    }, T);
 });

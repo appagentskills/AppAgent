@@ -140,6 +140,11 @@ describe('file viewers', function() {
         assert.ok(!diff.querySelector('.fv-wrap'));
         var txt = m.__scope._sdocOverlay('p/a.txt', '<pre class="wsf-code">x</pre>');
         assert.ok(!txt.querySelector('.fv-wrap') && txt.querySelector('pre.wsf-code'));
+        // No data-truncated (Documents page): the length decides, as before.
+        [[199999, 0], [200000, 1]].forEach(function(c) {
+            assert.strictEqual(m.__scope._sdocOverlay('p/a.js', '<pre class="wsf-code">' + 'x'.repeat(c[0]) + '</pre>').querySelectorAll('.fv-notice').length, c[1], String(c[0]));
+        });
+        calls.overlay.length = 3;
         var host = document.createElement('div'); host.setAttribute('data-path', 'q/b.json');
         assert.strictEqual(await m.__scope._sdocWsLoadInto(host), true);
         assert.ok(host.querySelector('.fv-wrap[data-fv-kind="json"]'));

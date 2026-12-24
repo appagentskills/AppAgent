@@ -467,6 +467,8 @@ function getEnabledTools(chatId, opts) {
         if (name === 'set_links' && !hooksEnabled.autoLinks) return false;
         // Hide set_caveat when autoCaveat hook is disabled
         if (name === 'set_caveat' && !hooksEnabled.autoCaveat) return false;
+        // Hide set_followups when autoFollowups hook is disabled
+        if (name === 'set_followups' && !hooksEnabled.autoFollowups) return false;
         // runtime_inspect is dev-mode-only: hidden from the LLM unless the
         // reload-rebuilds gate is active (window._pageDevModeActive, set by
         // _pushDevModeToSW). Keep in sync with the worker twin in
@@ -559,6 +561,7 @@ function getEnabledTools(chatId, opts) {
     if (typeof prepareToolsForRequest === 'function') {
         allTools = prepareToolsForRequest(allTools, _deferredActive);
     }
+    if (typeof putStatusMessageFirst === 'function') allTools = putStatusMessageFirst(allTools); // core/078, shared by both twins
 
     // Add cache_control on the last tool so Anthropic caches the entire tools block
     if (allTools.length > 0) {

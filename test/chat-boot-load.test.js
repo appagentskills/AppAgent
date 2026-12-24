@@ -137,7 +137,7 @@ describe('chat boot load: per-batch payload strip (F1)', function() {
         var byId = {};
         opts.records.forEach(function(r) { byId[r.id] = clone(r); });
         var keys = Object.keys(byId).sort();
-        var rec = { crumbs: [], ensure: [], strip: {}, errors: [], logs: [], degraded: [], timeouts: 0,
+        var rec = { crumbs: [], timings: [], ensure: [], strip: {}, errors: [], logs: [], degraded: [], timeouts: 0,
             intervals: 0, renders: 0, renderAt: [], adopt: 0, fileIndex: 0, batches: [], leaks: [] };
         function checkRows(rows, when) {
             rows.forEach(function(r) {
@@ -226,7 +226,15 @@ describe('chat boot load: per-batch payload strip (F1)', function() {
             };
         }
         if (!opts.noCrumb) {
-            globals.appBootCrumb = function(phase, extra) { rec.crumbs.push({ phase: phase, extra: clone(extra) }); };
+            globals.appBootCrumb = function(phase, extra) {
+                var fields = phase === 'post-strip' ? ['keyMs', 'readMs', 'processMs', 'totalMs'] : phase === 'pre-chats' ? ['keyMs'] : [];
+                var stable = clone(extra);
+                fields.forEach(function(k) {
+                    rec.timings.push(stable[k]);
+                    delete stable[k];
+                });
+                rec.crumbs.push({ phase: phase, extra: stable });
+            };
         }
         if (opts.realAdopt) {
             delete globals.adoptChatRow;
@@ -270,6 +278,8 @@ describe('chat boot load: per-batch payload strip (F1)', function() {
         assert.ok(st && st.chats === 62, 'STORE-ACCT stats recorded: ' + JSON.stringify(st));
         assert.ok(st.inlineB64Chars > 0 && st.largestB64Chars > 0 && typeof st.largestId === 'string', 'inline base64 still in records was tallied');
         assert.deepStrictEqual(r.rec.logs, [], 'no debug console output');
+        assert.strictEqual(r.rec.timings.length, 5);
+        r.rec.timings.forEach(function(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); });
         assert.deepStrictEqual(r.rec.crumbs, [
             { phase: 'pre-chats', extra: { n: 63 } },
             { phase: 'post-strip', extra: { n: 62, kept: 8 } }
@@ -298,8 +308,9 @@ describe('chat boot load: per-batch payload strip (F1)', function() {
             if (top8.indexOf(id) >= 0) return;
             assert.strictEqual(r.scope.chats[id]._payloadsEvicted, true, 'cold chat flagged: ' + id);
             assert.deepStrictEqual(heavyFields(r.scope.chats[id], r.minChars), [], 'cold chat stripped: ' + id);
-            assert.strictEqual(r.rec.strip[id].length, 2, 'cold chat: loop + post-swap strip: ' + id);
-            assert.strictEqual(r.rec.strip[id][1].flagged, true, 'flag set before the post-swap strip: ' + id);
+            var carry = id === fx.rankIds[20];
+            assert.strictEqual(r.rec.strip[id].length, carry ? 2 : 1, 'only carry candidates need a second strip: ' + id);
+            if (carry) assert.strictEqual(r.rec.strip[id][1].flagged, true, 'flag before carry strip');
         });
         assert.strictEqual(r.rec.strip.s_small[0].flagged, false, 'text-only chat: nothing stripped in loop');
         assert.strictEqual(r.rec.renders, 1, 'current chat repainted once hydrated');

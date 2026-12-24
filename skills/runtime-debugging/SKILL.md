@@ -22,7 +22,7 @@ devOnly: true
 | `chatWidgets` | core/030-config.js | Widgets per chat |
 | `lastApiError`, `llmConnectionStatus` | core/030-config.js | LLM health |
 | `activeSkills`, `skills` | core/030-config.js | Skill state |
-| `hooksEnabled` | core/040-hooks-history.js | Auto-title/tldr/links/caveat |
+| `hooksEnabled` | core/040-hooks-history.js | Auto-title/tldr/links/caveat/follow-ups |
 | `_agentBusPort` | app/045-agent-port-bridge-page.js | Page↔SW port |
 
 ## Actions & examples
@@ -57,7 +57,7 @@ devOnly: true
 | `toolCallStarted` / `toolCallResult` / `toolCallCancelled` | tool-call lifecycle |
 | `messagesAppended` | transcript grew → re-render (payload `{chatId}`) |
 | `paused`, `userInjected`, `streamAborted`, `error` | run interruptions |
-| `chatTitleChanged`, `tldrChanged`, `linksChanged`, `caveatChanged` | answer-card hooks (tools/020-tool-execution.js) |
+| `chatTitleChanged`, `tldrChanged`, `linksChanged`, `caveatChanged`, `followupsChanged` | answer-card hooks (tools/020-tool-execution.js) |
 | `actionStateChanged` | progress-card updates (tools/120-actions.js) |
 | `documentChanged`, `workspaceMutated`, `recordMutated` | artifact mutations |
 | `toolParked` / `toolUnparked` | SW parked/unparked a UI tool call (worker/120-tool-routing.js) |

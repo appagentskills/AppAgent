@@ -1690,21 +1690,26 @@ function _sdocCmpDate(a, b) {
     return _sdocCmpName(a, b);
 }
 // items: [{name, date (ms|0), folder (label), git: {repo, changed}|null, ...}].
-// Returns [{key, label, items}]; alpha/date give one unlabeled group (label '').
+// Returns [{key, label, items}]; alpha gives one unlabeled group (label ''). date = Today /
+// This Week (from Monday) / This Month (calendar) / Older, local time: the first that applies.
 function sdocGroupItems(items, mode, now) {
     mode = sdocNormalizeGroupBy(mode);
     now = now || Date.now();
     var list = (items || []).slice();
     if (mode === 'alpha') return [{ key: '', label: '', items: list.sort(_sdocCmpName) }];
     list.sort(_sdocCmpDate);
-    if (mode === 'date') return [{ key: '', label: '', items: list }];
     var groups = {}, order = [];
-    var today = sdocDayStart(now), week = sdocWeekStart(now);
+    var today = sdocDayStart(now), week = sdocWeekStart(now), month = new Date(today).setDate(1);
     list.forEach(function(it) {
         var key, label, rank;
-        if (mode === 'day' || mode === 'week') {
+        if (mode === 'date' || mode === 'day' || mode === 'week') {
             if (!it.date) { key = 'undated'; label = _sdsT(N_('Undated')); rank = -Infinity; }
-            else if (mode === 'day') {
+            else if (mode === 'date') {
+                if (it.date >= today) { key = 'today'; label = _sdsT(N_('Today')); rank = 4; }
+                else if (it.date >= week) { key = 'thisweek'; label = _sdsT(N_('This Week')); rank = 3; }
+                else if (it.date >= month) { key = 'thismonth'; label = _sdsT(N_('This Month')); rank = 2; }
+                else { key = 'older'; label = _sdsT(N_('Older')); rank = 1; }
+            } else if (mode === 'day') {
                 var d = sdocDayStart(it.date); key = 'd' + d; rank = d;
                 label = d === today ? _sdsT(N_('Today')) : d === sdocDayStart(today - 1) ? _sdsT(N_('Yesterday')) : _sdocFmtDate(d);
             } else {
@@ -1779,7 +1784,7 @@ function sdocGroupHeadHtml(g) {
     return '<div class="sdoc-group-head" role="heading" aria-level="3"><span class="sdoc-group-label">' + _sdsEsc(g.label) + '</span>' +
         '<span class="sdoc-group-count">' + _sdsEsc(String(g.items.length)) + '</span></div>';
 }
-// groups from sdocGroupItems; unlabeled groups (alpha/date) get no header.
+// groups from sdocGroupItems; unlabeled groups (alpha) get no header.
 function sdocGroupedHtml(groups, render) {
     return (groups || []).map(function(g) {
         var body = g.items.map(render).join('');
@@ -1995,6 +2000,7 @@ function buildDocumentsPageItem(doc) {
 var SDOC_SRC_LIST_MAX = 200;   // top-level entries per folder listing
 var SDOC_SRC_SEARCH_MAX = 500; // recursive entries indexed per source for search
 var SDOC_SRC_HITS_MAX = 200;   // file rows shown per source (then a "+N more" note)
+var SDOC_SRC_FLAT_MAX = 1000;  // same, for Agent Files grouped by folder (all sub-folders)
 // gen bumps on every reset so a load started before a reset (page reopen,
 // connect/disconnect) can never write stale sources/listings into the new cache.
 // scrolledSel = the sel last scrolled into view (the strip re-renders often; scroll only on change).
@@ -2431,7 +2437,7 @@ function _sdocPaneHeadHtml(sel) {
             // sdocSrcSetAccess starts synchronously in the click (the permission prompt needs the gesture).
             // Upload (read & write only): reuses the Agent Files input; a not-granted folder prompts in the click.
             acts = (ro ? '' : _sdocSrcBtn(t('Upload'), 'sdocFolderPickUpload(\'' + sdocJsArg(id) + '\')', 'upload:' + id, '', t('Upload files to {folder}', { folder: title }), UI_ICONS.upload)) +
-                (granted ? '' : _sdocSrcBtn(t('Re-grant'), 'sdocSrcRegrant(\'' + fid + '\')', 'regrant:' + id)) +
+                (granted ? '' : _sdocRegrantBtn(src.folderId, id)) +
                 _sdocSrcBtn(ro ? t('Allow writing') : t('Make read only'), 'sdocSrcSetAccess(\'' + fid + '\',\'' + (ro ? 'readwrite' : 'read') + '\')', 'access:' + id) +
                 _sdocSrcIconBtn(UI_ICONS.edit, t('Rename {folder}', { folder: title }), 'sdocSrcRename(\'' + fid + '\')', 'ren:' + id) +
                 _sdocSrcIconBtn(UI_ICONS.trash, _sdsT('Disconnect {folder}', { folder: title }), 'sdocSrcDisconnect(\'' + fid + '\')', 'disc:' + id, 'danger');
@@ -3153,8 +3159,9 @@ function _sdocWsEntries(rows, path, recursive) {
     return out;
 }
 // Returns the cached listing or null (a load is started and re-renders on settle).
+// recursive 'all' = the whole tree without the search cap (Agent Files only).
 function sdocSrcListing(src, path, recursive) {
-    var key = src.id + (recursive ? '#*' : '#' + path);
+    var key = src.id + (recursive === 'all' ? '#**' : recursive ? '#*' : '#' + path);
     if (src.type === 'ws') {
         var prN = recursive ? 0 : sdocPrPathNumber(path);
         if (prN) return sdocPrListing(src, prN);
@@ -3168,7 +3175,7 @@ function sdocSrcListing(src, path, recursive) {
     if (typeof lfListDir !== 'function') return (sdocSrcState.listings[key] = { entries: [], error: _sdsT('Connected folders are not available in this build.') });
     var cache = sdocSrcState.listings;
     cache[key] = { loading: true };
-    Promise.resolve().then(function() { return lfListDir(src.folderId, recursive ? '' : path, { recursive: !!recursive, limit: recursive ? SDOC_SRC_SEARCH_MAX : SDOC_SRC_LIST_MAX }); })
+    Promise.resolve().then(function() { return lfListDir(src.folderId, recursive ? '' : path, { recursive: !!recursive, all: recursive === 'all', limit: recursive ? SDOC_SRC_SEARCH_MAX : SDOC_SRC_LIST_MAX }); })
         .then(function(res) { cache[key] = { entries: (res && res.entries) || [], truncated: !!(res && res.truncated) }; },
               function(e) {
                   cache[key] = { entries: [], error: String((e && e.message) || e), needsGrant: !!(e && e.code === 'PERMISSION_REQUIRED') };
@@ -3177,11 +3184,47 @@ function sdocSrcListing(src, path, recursive) {
               })
         .then(function() {
             if (cache !== sdocSrcState.listings) return; // reset while loading: the stale result stays in the dropped cache
-            // A fresh Agent Files listing (after upload / delete / reopen) re-scans the unseen set.
+            // A fresh Agent Files listing (after upload / delete / reopen) re-reads the flags.
             if (src.type === 'virtual' && typeof afScheduleRefresh === 'function') afScheduleRefresh();
             sdocRenderSourcesStrip(); renderDocumentsPageItems();
         });
     return null;
+}
+
+// Agent Files modes that group sub-folders together with the files instead of pinning them on top
+// (a long folder list would otherwise hide every group below the fold).
+function sdocFoldersGrouped(src, mode) { return !!src && src.type === 'virtual' && mode !== 'alpha' && mode !== 'folder'; }
+// True when path is, or is inside, a folder the whole-tree walk never enters (.git, node_modules).
+function _sdocInSkippedDir(path) {
+    return typeof LF_SKIP_DIRS !== 'undefined' && String(path || '').split('/').some(function(n) { return !!LF_SKIP_DIRS[n]; });
+}
+// Pure: rows of `path` from a whole-tree listing. flat = every file below path (own files first),
+// plus skipped folders as rows, since their files are not in the tree;
+// else its children, newest first, a folder dated by the newest file inside it.
+function sdocTreeEntries(entries, path, flat) {
+    var pre = path ? path + '/' : '', newest = {}, kids = [], deep = [];
+    (entries || []).forEach(function(e) {
+        if (pre && e.path.indexOf(pre) !== 0) return;
+        var cut = e.path.indexOf('/', pre.length);
+        if (e.kind === 'file' && cut !== -1) {
+            var child = e.path.slice(0, cut);
+            newest[child] = Math.max(newest[child] || 0, e.lastModified || 0);
+            deep.push(e);
+        } else if (flat && e.kind !== 'file' ? _sdocInSkippedDir(e.path) : cut === -1) kids.push(e);
+    });
+    if (flat) return kids.concat(deep);
+    return kids.map(function(e) { return e.kind === 'directory' ? Object.assign({}, e, { lastModified: newest[e.path] || 0 }) : e; }).sort(_sdocCmpEntryDate);
+}
+function _sdocCmpEntryDate(a, b) { return (b.lastModified || 0) - (a.lastModified || 0) || _sdocCmpName(a, b); }
+// Agent Files listing for a group mode: the date modes and Folder need the whole tree.
+function sdocVirtualListing(src, path, mode, flat) {
+    if (!flat && mode !== 'date' && mode !== 'day' && mode !== 'week') return sdocSrcListing(src, path, false);
+    if (_sdocInSkippedDir(path)) return sdocSrcListing(src, path, false);
+    var all = sdocSrcListing(src, '', 'all');
+    if (!all || all.error) return all;
+    // The open folder vanished: the plain listing reports it and falls back to the root.
+    if (path && !all.entries.some(function(e) { return e.path === path; })) return sdocSrcListing(src, path, false);
+    return { entries: sdocTreeEntries(all.entries, path, flat) };
 }
 
 // Sync collector for the unified list: {rows, pending, errors}.
@@ -3191,10 +3234,11 @@ function sdocCollectFileRows(sel, q) {
     var mode = sdocGetGroupBy();
     var scope = sel === 'all' ? sdocAllViewSources(sdocSrcState.sources, q, mode) : [sdocSrcById(sel)].filter(Boolean);
     scope.forEach(function(src) {
-        var l = sdocSrcListing(src, sel === 'all' ? '' : sdocSrcState.path, sdocSrcRecursive(src, sel, q, mode));
+        var path = sel === 'all' ? '' : sdocSrcState.path, flat = src.type === 'virtual' && !q && sel !== 'all' && mode === 'folder';
+        var l = src.type === 'virtual' && !q ? sdocVirtualListing(src, path, mode, flat) : sdocSrcListing(src, path, sdocSrcRecursive(src, sel, q, mode));
         if (!l) { out.pending = true; return; }
         if (l.error) out.errors.push({ src: src, error: l.error, needsGrant: !!l.needsGrant });
-        var capped = sdocCapEntries(l.entries, q, SDOC_SRC_HITS_MAX);
+        var capped = sdocCapEntries(l.entries, q, flat ? SDOC_SRC_FLAT_MAX : SDOC_SRC_HITS_MAX);
         capped.hits.forEach(function(e) { out.rows.push({ src: src, entry: e }); });
         if (capped.more > 0) out.more.push({ src: src, count: capped.more });
         if (l.truncated) out.truncated = true;
@@ -3630,7 +3674,7 @@ function buildDocumentsFileItem(row, idx) {
         (e.change ? ' \u00B7 ' + sdocWsChangeBadgeHtml(e.change) : e.dirty ? ' \u00B7 <span class="sdoc-src-dirty">' + _sdsEsc(t('modified')) + '</span>' : '');
     // Every file and folder row gets a checkbox (a folder stands for all its descendants).
     var selKey = sdocSelKeyOf({ kind: 'file', row: row }), picked = !!selKey && sdocSelection.has(selKey);
-    // Unseen Agent Files (or a folder holding one): bold name + dot (tools/175-agent-files-unseen.js).
+    // Agent Files flagged by the agent (or a folder holding one): bold name + dot (tools/175-agent-files-unseen.js).
     var unseen = src.type === 'virtual' && typeof afIsPathUnseen === 'function' && (e.kind === 'directory' ? afHasUnseen(e.path) : afIsPathUnseen(e.path));
     var html = '<div class="widget-library-item sdoc-lib-item sdoc-file-item' + (e.kind === 'directory' ? ' is-folder' : '') + (picked ? ' is-selected' : '') + (unseen ? ' af-unseen' : '') + (e.change ? ' sdoc-ws-change-' + e.change : '') + '" data-src-id="' + _sdsEsc(src.id) + '" data-path="' + _sdsEsc(e.path) + '" data-row-idx="' + idx + '"' + (selKey ? ' data-sel-key="' + _sdsEsc(selKey) + '"' : '') + ' role="button" tabindex="0"' +
         ' title="' + _sdsEsc(e.path) + '" onclick="sdocOpenFileRow(' + idx + ')" onkeydown="sdocFileRowKey(event, ' + idx + ')">' +
@@ -3810,14 +3854,14 @@ function sdocRenderFileSection(items, sel, q, docs, preHtml) {
     if (res.errors.length) {
         html += '<div class="sdoc-src-notes" role="status" aria-live="polite">';
         res.errors.forEach(function(er) {
-            html += '<div class="sdoc-src-note warn">' + _sdsIco(UI_ICONS.alert) + '<span>' + _sdsEsc(er.src.label) + ': ' + _sdsEsc(er.error) + '</span>' +
-                (er.needsGrant && er.src.folderId ? _sdocSrcBtn(t('Re-grant'), 'sdocSrcRegrant(\'' + sdocJsArg(er.src.folderId) + '\')', '') : '') + '</div>';
+            html += '<div class="sdoc-src-note warn">' + _sdsIco(UI_ICONS.alert) + '<span>' + (er.needsGrant && sdocSrcHung[er.src.folderId] ? _sdsEsc(_sdocHungText(er.src.label)) : _sdsEsc(er.src.label) + ': ' + _sdsEsc(er.error)) + '</span>' +
+                (er.needsGrant && er.src.folderId ? _sdocRegrantBtn(er.src.folderId, '') : '') + '</div>';
         });
         html += '</div>';
     }
     var unified = sdocUnifiedItems(docs, res.rows), lead = [];
     // Browsing one folder: sub-folders stay first (navigation), files are grouped.
-    if (src && !q) {
+    if (src && !q && !sdocFoldersGrouped(src, sdocGetGroupBy())) {
         lead = unified.filter(function(it) { return it.kind === 'file' && (it.row.entry.kind === 'directory' || it.row.entry.pr); });
         unified = unified.filter(function(it) { return lead.indexOf(it) === -1; });
     }
@@ -3839,6 +3883,7 @@ function sdocRenderFileSection(items, sel, q, docs, preHtml) {
     }
     items.innerHTML = html;
     sdocThumbsAttach(items);
+    _sdocMarkReveal('nearest');
     return true;
 }
 
@@ -3872,6 +3917,74 @@ function sdocFileRowEl(srcId, path) {
     for (var i = 0; i < els.length; i++) if (els[i].getAttribute('data-src-id') === srcId && els[i].getAttribute('data-path') === path) return els[i];
     return null;
 }
+// ─── Open in folder (chat file cards) ───
+var SDOC_REVEAL_MS = 2500, SDOC_REVEAL_WAIT_MS = 15000;
+var sdocReveal = null; // {srcId, path} while its row is highlighted
+// Highlight + focus the revealed row. The list re-renders by itself (flags refresh),
+// so sdocRenderFileSection calls this again after each render.
+function _sdocMarkReveal(block) {
+    var el = sdocReveal ? sdocFileRowEl(sdocReveal.srcId, sdocReveal.path) : null;
+    if (!el) return null;
+    el.classList.add('sdoc-reveal');
+    var a = document.activeElement;
+    if (block === 'center' || !a || a === document.body) el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: block });
+    return el;
+}
+// Opens the Documents page at the file's folder and highlights the file. Everything is
+// checked before leaving the chat: on failure a message is shown and the view stays.
+// true = highlighted; 'capped' = folder open, file beyond the row cap; false = not opened
+// or the user moved on.
+async function sdocRevealFile(folder, path) {
+    var name = String(path || '').split('/').pop(), src = null;
+    var fail = function(msg) { if (typeof showSnackbar === 'function') showSnackbar(t('Could not load {file}: {error}', { file: name, error: msg }), 'error'); return false; };
+    try {
+        path = lfNormalizePath(path);
+        var virtual = lfIsVirtualFolderRef(folder), low = String(folder || '').toLowerCase();
+        var list = (await _sdocWithTimeout(listLocalFolders(), SDOC_SRC_STEP_TIMEOUT_MS, null)) || await _sdocFolderFallback();
+        // An id first; cards saved before the id was kept may hold a label.
+        src = virtual ? list.find(function(f) { return f.kind === 'virtual'; })
+            : list.find(function(f) { return f.id === folder; }) || list.find(function(f) { return f.kind !== 'virtual' && String(f.label).toLowerCase() === low; });
+        if (!src) return fail(t('This folder is no longer connected.'));
+        if (src.permission && src.permission !== 'granted') return fail(_sdsT('Access needs to be re-granted.')); // N_-marked at the listing and drop sites
+        await lfStatFile(src.id, path, 32);
+    } catch (e) {
+        return fail(e && e.code === 'NOT_FOUND' ? t('File not found') : String((e && e.message) || e));
+    }
+    var srcId = 'lf:' + src.id, parent = path.split('/').slice(0, -1).join('/');
+    sdocReveal = null;
+    sdocPageState.query = '';
+    var input = document.querySelector('.sdoc-page-search-input');
+    if (input) input.value = '';
+    sdocResetSources(); // the cached list may predate this folder
+    sdocSrcState.restored = true;
+    sdocApplyHistoryFolder(sdocFolderHistoryState(srcId, parent));
+    openDocumentsView();
+    var here = function() { return currentView === 'documents' && sdocSrcState.sel === srcId && sdocSrcState.path === parent && !sdocPageState.query; };
+    var mine = sdocReveal = { srcId: srcId, path: path }, end = Date.now() + SDOC_REVEAL_WAIT_MS, el = null, res = null;
+    if (!sdocSrcState.sources) sdocRefreshSources(); // no-op when the page render started it
+    // The listing loads asynchronously and re-renders when it settles.
+    while (here() && sdocReveal === mine && Date.now() < end) {
+        res = sdocCollectFileRows(srcId, '');
+        await new Promise(function(r) { setTimeout(r, 30); });
+        if (!here() || sdocReveal !== mine) break;
+        el = _sdocMarkReveal('center');
+        if (el || !res.pending) break;
+    }
+    if (!el) {
+        if (sdocReveal === mine) sdocReveal = null;
+        if (!here() || !res || res.pending || res.errors.length) return false; // the page shows its own state
+        if (typeof showSnackbar === 'function') showSnackbar(t('The folder is open, but {file} is not among the {count} items shown.', { file: name, count: res.rows.length }), 'info');
+        return 'capped';
+    }
+    setTimeout(function() {
+        if (sdocReveal !== mine) return;
+        sdocReveal = null;
+        var row = sdocFileRowEl(srcId, path);
+        if (row) row.classList.remove('sdoc-reveal');
+    }, SDOC_REVEAL_MS);
+    return true;
+}
 // video / audio: native controls. pdf: the same <iframe> viewer as the chat
 // attachment preview (openPdfModal, app/050-image-attachments.js), fed a
 // blob: URL instead of a data: URL.
@@ -3885,13 +3998,16 @@ function sdocNoPreviewHtml(msg, dlUrl, name) {
     return '<div class="wsf-empty sdoc-file-nopreview"><p>' + _sdsEsc(msg) + '</p>' +
         (dlUrl ? '<a class="skills-action-btn sdoc-src-btn sdoc-file-dl" href="' + _sdsEsc(dlUrl) + '" download="' + _sdsEsc(name || 'file') + '">' + UI_ICONS.download + '<span>' + _sdsEsc(t('Download')) + '</span></a>' : '') + '</div>';
 }
-async function sdocPreviewFile(src, path) {
+// card {returnFocus} (chat file cards): focus goes back to the card, there is no prev/next
+// (the listing is not on screen) and the body comes from displayFileBody (tools/090),
+// which streams large images and reads a prefix of long text.
+async function sdocPreviewFile(src, path, card) {
     // Every blob: URL made for this overlay is revoked when it closes.
     var urls = [];
     function objUrl(blob) { var u = URL.createObjectURL(blob); urls.push(u); return u; }
     function revoke() { while (urls.length) { try { URL.revokeObjectURL(urls.pop()); } catch (_) {} } }
     var opts = { onClose: function() { revoke(); if (opts._navCleanup) { opts._navCleanup(); opts._navCleanup = null; } },
-        returnFocus: function() { return sdocFileRowEl(src.id, path); }, mediaNav: { src: src, path: path } };
+        returnFocus: card ? card.returnFocus : function() { return sdocFileRowEl(src.id, path); }, mediaNav: card ? null : { src: src, path: path } };
     try {
         if (src.type === 'ws') {
             var rec = typeof getWorkspaceFile === 'function' ? await getWorkspaceFile(src.wk, path) : null;
@@ -3917,6 +4033,7 @@ async function sdocPreviewFile(src, path) {
         if (src.type === 'virtual' && typeof afMarkSeen === 'function') afMarkSeen(path, g.file && g.file.lastModified);
         var kind = sdocPreviewKind(g.name, g.mime);
         var head = '<div class="wsf-file-meta">' + _sdsEsc(src.label) + ' \u00B7 ' + _sdsEsc(_sdsSize(g.size)) + ' \u00B7 ' + _sdsEsc(g.mime) + '</div>';
+        if (card) return _sdocOverlay(path, head + await displayFileBody(g.file, g.name, g.mime, objUrl), opts);
         var tooBig = function() { return _sdocOverlay(path, head + sdocNoPreviewHtml(t('Too large to preview ({size}).', { size: _sdsSize(g.size) }), objUrl(g.file), g.name), opts); };
         if (g.size > SDOC_PREVIEW_MAX_BYTES) return tooBig();
         if (kind === 'video' || kind === 'audio' || kind === 'pdf') {
@@ -4084,6 +4201,7 @@ async function sdocUploadToSource(src, fileList, opts) {
         // Re-grant: the prompt needs a user gesture (the click / drop that got us here).
         var st = 'denied';
         try { st = typeof regrantLocalFolder === 'function' ? await (opts.grant || regrantLocalFolder(tg.folderId)) : 'none'; } catch (e) { st = String((e && e.message) || e); }
+        if (st === 'unresponsive') { _sdocHungNote(tg.folderId); _sdocMarkHung(tg.folderId); return { uploaded: 0, failed: [] }; }
         if (st !== 'granted') { snack(_sdsT('Access was not granted ({state})', { state: st }), 'error'); return { uploaded: 0, failed: [] }; }
     }
     var cached = sdocSrcState.listings[tg.srcId + '#' + tg.dir], taken = new Set();
@@ -4114,6 +4232,8 @@ function sdocFolderPickUpload(srcId) {
     if (!tg) return null;
     var grant = null;
     if (tg.needsGrant && typeof regrantLocalFolder === 'function') { try { grant = regrantLocalFolder(tg.folderId); } catch (e) { grant = Promise.reject(e); } }
+    // Shown even when the file dialog is cancelled (the upload itself reports the other outcomes).
+    if (grant) grant.then(function(st) { if (st === 'unresponsive') _sdocMarkHung(tg.folderId); }, function() {});
     var inp = sdocAgentFilesPickUpload();
     inp._sdocTarget = srcId; inp._sdocGrant = grant;
     return inp;
@@ -4213,13 +4333,63 @@ function sdocSrcConnect() {
         if (typeof showSnackbar === 'function') showSnackbar(msg, 'error');
     });
 }
+// Folders whose stored handle never answers (regrantLocalFolder -> 'unresponsive'): their Re-grant
+// button becomes "Choose folder again". sdocSrcRegranting: a re-grant / picker is in flight (busy button).
+var sdocSrcHung = {}, sdocSrcRegranting = {};
+function _sdocHungText(label) { return t('{folder} is not responding. Choose the folder again to reconnect it.', { folder: label }); }
+function _sdocRegrantBtn(folderId, srcId) {
+    var hung = sdocSrcHung[folderId], arg = '(\'' + sdocJsArg(folderId) + '\')';
+    return _sdocSrcBtn(hung ? t('Choose folder again') : t('Re-grant'), (hung ? 'sdocSrcRepick' : 'sdocSrcRegrant') + arg,
+        srcId ? (hung ? 'repick:' : 'regrant:') + srcId : '', '', '', '', !!sdocSrcRegranting[folderId]);
+}
+function _sdocRerenderSources() { sdocRenderSourcesStrip(); renderDocumentsPageItems(); }
+function _sdocMarkHung(folderId) { sdocSrcHung[folderId] = true; _sdocRerenderSources(); }
+function _sdocHungNote(folderId) {
+    var src = sdocSrcById('lf:' + folderId);
+    if (typeof showSnackbar === 'function') showSnackbar(_sdocHungText(src ? src.label : folderId), 'error');
+}
+// "Choose folder again": the picker opens synchronously in the click; the new handle replaces the
+// stored one on the same folder id. Cancelling changes nothing.
+function sdocSrcRepick(folderId) {
+    if (sdocSrcRegranting[folderId]) return Promise.resolve(null);
+    var src = sdocSrcById('lf:' + folderId), p;
+    function note(msg, kind) { if (typeof showSnackbar === 'function') showSnackbar(msg, kind); }
+    try {
+        p = repickLocalFolder(folderId, { access: src ? src.access : 'read', confirmMismatch: function(info) {
+            return showConfirmModal(t('Use this folder?'), t('The chosen folder ({picked}) is not the one connected before ({folder}). Use it anyway?',
+                { picked: _sdsEsc(info.picked), folder: _sdsEsc(info.folder) }), 'warning');
+        } });
+    } catch (e) { p = Promise.reject(e); }
+    sdocSrcRegranting[folderId] = true; _sdocRerenderSources();
+    return Promise.resolve(p).then(function(entry) {
+        delete sdocSrcRegranting[folderId];
+        if (!entry) { _sdocRerenderSources(); return null; }
+        delete sdocSrcHung[folderId];
+        if (entry.permission === 'granted') note(_sdsT('Connected {folder}', { folder: entry.label }), 'success');
+        else note(_sdsT('Access was not granted ({state})', { state: entry.permission }), 'error');
+        return _sdocAfterFolderChange();
+    }, function(e) {
+        delete sdocSrcRegranting[folderId];
+        note(_sdsT('Re-grant failed') + ': ' + String((e && e.message) || e), 'error');
+        _sdocRerenderSources();
+    });
+}
 function sdocSrcRegrant(folderId) {
+    if (sdocSrcRegranting[folderId]) return Promise.resolve(null);
     var p;
-    try { p = regrantLocalFolder(folderId); } catch (e) { p = Promise.reject(e); }
+    // onLate: the browser prompt was answered after we stopped waiting.
+    try { p = regrantLocalFolder(folderId, { onLate: function(state) { if (state === 'granted') _sdocAfterFolderChange(); } }); } catch (e) { p = Promise.reject(e); }
+    sdocSrcRegranting[folderId] = true; _sdocRerenderSources();
     return Promise.resolve(p).then(function(state) {
+        delete sdocSrcRegranting[folderId];
+        if (state === 'unresponsive') { _sdocHungNote(folderId); return _sdocMarkHung(folderId); }
         if (state !== 'granted' && typeof showSnackbar === 'function') showSnackbar(_sdsT('Access was not granted ({state})', { state: state }), 'error');
         return _sdocAfterFolderChange();
-    }, function(e) { if (typeof showSnackbar === 'function') showSnackbar(_sdsT('Re-grant failed') + ': ' + String((e && e.message) || e), 'error'); });
+    }, function(e) {
+        delete sdocSrcRegranting[folderId];
+        if (typeof showSnackbar === 'function') showSnackbar(_sdsT('Re-grant failed') + ': ' + String((e && e.message) || e), 'error');
+        _sdocRerenderSources();
+    });
 }
 // Change a connected folder's access from its card: updateLocalFolder, then regrantLocalFolder when upgrading, so the
 // browser asks for readwrite permission. The chain starts synchronously in the
@@ -4232,12 +4402,12 @@ function sdocSrcSetAccess(folderId, access) {
     function note(msg, kind) { if (typeof showSnackbar === 'function') showSnackbar(msg, kind); }
     function rollback() {
         if (prev === access || typeof updateLocalFolder !== 'function') return Promise.resolve();
-        return Promise.resolve().then(function() { return updateLocalFolder(folderId, { access: prev }); }).catch(function() {});
+        return Promise.resolve().then(function() { return updateLocalFolder(folderId, { access: prev }, { permission: false }); }).catch(function() {});
     }
     var p;
     try {
         if (typeof updateLocalFolder !== 'function') throw new Error(_sdsT('Connected folders are not available in this build.'));
-        p = updateLocalFolder(folderId, { access: access }).then(function() {
+        p = updateLocalFolder(folderId, { access: access }, { permission: false }).then(function() {
             return access === 'readwrite' && typeof regrantLocalFolder === 'function' ? regrantLocalFolder(folderId) : 'granted';
         });
     } catch (e) { p = Promise.reject(e); }
@@ -4246,7 +4416,8 @@ function sdocSrcSetAccess(folderId, access) {
             note(access === 'readwrite' ? _sdsT('{folder} is now read & write', { folder: label }) : _sdsT('{folder} is now read only', { folder: label }), 'success');
             return _sdocAfterFolderChange();
         }
-        note(_sdsT('Write access was not granted ({state})', { state: state }), 'error');
+        if (state === 'unresponsive') { sdocSrcHung[folderId] = true; _sdocHungNote(folderId); }
+        else note(_sdsT('Write access was not granted ({state})', { state: state }), 'error');
         return rollback().then(_sdocAfterFolderChange);
     }, function(e) {
         note(_sdsT('Could not change access') + ': ' + String((e && e.message) || e), 'error');

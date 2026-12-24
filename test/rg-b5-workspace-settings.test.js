@@ -407,7 +407,7 @@ async function tierScope(stored) {
     var from = cfg.indexOf('// ─── Per-spawn model selection'), to = cfg.indexOf('// Persist an updated alias map', from);
     assert.ok(from >= 0 && to > from, 'core/030 tier region must exist');
     var code = [cfg.slice(from, to), await fnSrc(C030, 'async function saveTierAliases(map) {'),
-        await fnSrc(C130, 'async function getSetting(key, defaultValue'), await fnSrc(C130, 'async function setSetting(key, value) {'),
+        await fnSrc(C130, 'async function getSetting(key, defaultValue'), await fnSrc(C130, 'async function setSetting(key, value, delta) {'),
         await fnSrc(U040, 'async function setTierAlias(tier, providerName) {')].join('\n');
     var db = fakeSettingsIdb(), snack = spy(), con = { log: function() {}, warn: spy(), error: spy() };
     var names = ['withStore', 'settingsStoreName', 'TIER_ALIASES_SETTING_KEY', 'apiProviders', 'PROVIDER_RENAMES', 'showSnackbar', 'console'];

@@ -1,6 +1,7 @@
 // Phase 4 (fix-all/4-high) — P4_* kill-switch flags in core/030-config.js.
 // Hydrated inside loadAssumedContextTokens() from the IDB settings store
-// ('p4_<NAME>'); default OFF; saveP4Flag persists via setSetting.
+// ('p4_<NAME>'); only P4_SUB_SATURATION_HARDSTOP defaults ON; saveP4Flag
+// persists via setSetting.
 describe('P4 flags (core/030-config.js)', function() {
     async function load(stored) {
         var setCalls = [];
@@ -15,25 +16,34 @@ describe('P4 flags (core/030-config.js)', function() {
         m.__setCalls = setCalls;
         return m;
     }
-    test('defaults: every P4 flag is OFF before hydration; unknown name is false', async function() {
+    test('defaults before hydration: only the sub-agent hard stop is ON; unknown name is false', async function() {
         var m = await load({});
         assert.strictEqual(typeof m.getP4Flag, 'function');
         assert.deepStrictEqual(Object.keys(m.P4_FLAG_DEFAULTS).sort(), ['P4_ACTION_WATCHDOG', 'P4_BOOT_PLACEHOLDER_SWEEP', 'P4_OFFSCREEN_SELF_HEAL', 'P4_SUB_SATURATION_HARDSTOP']);
         Object.keys(m.P4_FLAG_DEFAULTS).forEach(function(k) {
-            assert.strictEqual(m.P4_FLAG_DEFAULTS[k], false, k + ' default must be OFF');
-            assert.strictEqual(m.getP4Flag(k), false, k + ' reads OFF before hydration');
+            var on = k === 'P4_SUB_SATURATION_HARDSTOP';
+            assert.strictEqual(m.P4_FLAG_DEFAULTS[k], on, k + ' default');
+            assert.strictEqual(m.getP4Flag(k), on, k + ' before hydration');
         });
         assert.strictEqual(m.getP4Flag('P4_NOPE'), false);
         assert.strictEqual(m.getP4Flag(undefined), false);
     });
-    test('loadAssumedContextTokens hydrates p4_<NAME>: one ON, the others stay OFF', async function() {
+    test('loadAssumedContextTokens hydrates p4_<NAME>: one saved ON, the others keep their defaults', async function() {
         var m = await load({ p4_P4_ACTION_WATCHDOG: true });
         await m.loadAssumedContextTokens();
         assert.strictEqual(m.getP4Flag('P4_ACTION_WATCHDOG'), true);
         assert.strictEqual(m.getP4Flag('P4_OFFSCREEN_SELF_HEAL'), false);
-        assert.strictEqual(m.getP4Flag('P4_SUB_SATURATION_HARDSTOP'), false);
+        assert.strictEqual(m.getP4Flag('P4_SUB_SATURATION_HARDSTOP'), true, 'no saved value keeps the ON default');
         assert.strictEqual(m.getP4Flag('P4_BOOT_PLACEHOLDER_SWEEP'), false);
         assert.strictEqual(m.getP4Flag('P4_NOPE'), false);
+    });
+    test('hard stop: a saved OFF stays OFF, a saved ON stays ON', async function() {
+        var off = await load({ p4_P4_SUB_SATURATION_HARDSTOP: false });
+        await off.loadAssumedContextTokens();
+        assert.strictEqual(off.getP4Flag('P4_SUB_SATURATION_HARDSTOP'), false);
+        var on = await load({ p4_P4_SUB_SATURATION_HARDSTOP: true });
+        await on.loadAssumedContextTokens();
+        assert.strictEqual(on.getP4Flag('P4_SUB_SATURATION_HARDSTOP'), true);
     });
     test('hydration coerces truthy/falsy stored values and re-applies defaults when the key is absent', async function() {
         var m = await load({ p4_P4_OFFSCREEN_SELF_HEAL: 1, p4_P4_BOOT_PLACEHOLDER_SWEEP: 0 });

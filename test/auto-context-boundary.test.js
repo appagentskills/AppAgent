@@ -22,7 +22,7 @@ describe('batch checkpoints', function() {
             getProviderById:()=>null,resolveChatProviderName:()=>'',currentProvider:'stub',
             assertAnthropicShape:()=>null,_redactSecretToolCalls:()=>{},_isEmptyAssistantTurn:()=>false,
             flushPendingInjection:()=>false,markMutationDispatched:async()=>{},
-            processToolResultForCache:(chatId,id,name,result)=>result,appendContextNotice:(chat,text)=>text,
+            processToolResultForCache:(chatId,id,name,result)=>result,maybePushContextNotice:()=>null,
             executeToolWithInterrupt:async (chatId,name,args,index,opts)=>{
                 events.push(name+':'+opts.toolCallId);
                 return {content:name.repeat(repeat && name!=='a'?37000:4)};
@@ -98,7 +98,7 @@ describe('batch checkpoints', function() {
         });
         assert.equal(open.length,0,'unanswered calls '+open);
     }
-    for (const role of ['prompt_user','approval']) for (const where of ['before','after','both']) test('saved chat with '+role+' '+where+' the checkpoint stays paired', async function() {
+    for (const role of ['prompt_user','approval','sub_report']) for (const where of ['before','after','both']) test('saved chat with '+role+' '+where+' the checkpoint stays paired', async function() {
         const rows=[{role:'user',content:'task'},{role:'assistant',content:'',tool_calls:['a','b','c'].map(id=>({id,function:{name:id,arguments:'{}'}}))}];
         if (where!=='after') rows.push(uiRow(role,'a'));
         rows.push({role:'tool',tool_call_id:'a',content:'A',_batchSummary:'did a'});
@@ -117,7 +117,18 @@ describe('batch checkpoints', function() {
         rows.splice(-2);
         assert.equal(ns.dueBatchTail({messages:rows}),rows.at(-1));
     });
-    for (const role of ['prompt_user','approval']) test(role+' rows do not block sibling or boundary checkpoints', async function() {
+    for (const mode of ['due','below','off']) test('batch ending in sub_report: '+mode, async function() {
+        const cfg=await runFile('src/js/core/030-config.js');
+        const last={role:'tool',tool_call_id:'b',content:'spawned'};
+        const chat={id:'x',messages:[{role:'user',content:'task'},
+            {role:'assistant',content:'',metrics:{input_tokens:mode==='below'?800:899},tool_calls:[{id:'a'},{id:'b'}]},
+            {role:'tool',tool_call_id:'a',content:'1234'},last,{role:'sub_report'}]};
+        const ns=await checkpointHelpers(chat,{autoContextEnabled:mode!=='off',
+            committedContextUsage:cfg.committedContextUsage,contextDue:cfg.contextDue});
+        assert.equal(await ns.compactCompletedBatch(chat,{}),mode==='due');
+        assert.equal(last._batchSummary,mode==='due'?'saved':undefined);
+    });
+    for (const role of ['prompt_user','approval','sub_report']) test(role+' rows do not block sibling or boundary checkpoints', async function() {
         const a={role:'tool',tool_call_id:'a',content:'A'}, b={role:'tool',tool_call_id:'b',content:'pending',_placeholder:true};
         const assistant={role:'assistant',content:'',tool_calls:[{id:'a'},{id:'b'}]};
         const chat={id:'x',messages:[{role:'user',content:'task'},assistant,uiRow(role,'a'),a,uiRow(role,'b'),b,uiRow('approval','b')]};
@@ -132,6 +143,17 @@ describe('batch checkpoints', function() {
         assert.equal(await ns.compactCompletedBatch(chat,{}),true);
         assert.equal(b._batchSummary,'sum 2');
         assert.equal(inputs[1].filter(m=>m.tool_calls).map(m=>m.tool_calls.map(c=>c.id).join()).join('|'),'b');
+    });
+    for (const role of ['sub_msg','user','assistant']) test(role+' row arriving during the summary', async function() {
+        const tail={role:'tool',tool_call_id:'a',content:'A'};
+        const chat={id:'x',messages:[{role:'user',content:'task'},{role:'assistant',content:'',tool_calls:[{id:'a'}]},tail]};
+        let calls=0;
+        const ns=await checkpointHelpers(chat,{callLLMStreaming:async (input,x,y,z,done)=>{
+            calls++;chat.messages.push({role,content:'late'});done({content:'saved'});}});
+        assert.equal(await ns.compactCompletedBatch(chat,{}),true);
+        assert.equal(calls,1);
+        assert.equal(tail._batchSummary,role==='sub_msg'?'saved':undefined);
+        assert.equal(chat.messages.length,4);
     });
     test('interrupt during a replay checkpoint starts no tool and settles every call', async function() {
         const src=await loadFile('src/js/app/030-agent-loop.js');

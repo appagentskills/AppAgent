@@ -4,7 +4,7 @@ test('checkpoint waits for one save containing the trimmed summary', async funct
     const snapshots = [];
     let release, finished = false;
     const pending = new Promise(resolve => { release = resolve; });
-    const ns = await evalModules([src.slice(src.indexOf('async function compactCompletedBatch'), src.indexOf('function latestUserIsHook'))], ['compactCompletedBatch'], {globals:{
+    const ns = await evalModules([src.match(/var _API_VISIBLE_ROLES = .*;/)[0], src.match(/function isBatchUiRow[^]*?\n}/)[0], src.slice(src.indexOf('async function compactCompletedBatch'), src.indexOf('function latestUserIsHook'))], ['compactCompletedBatch'], {globals:{
         chats:{x:chat}, userInterruptedChats:{}, isChatPaused:()=>false,
         dueBatchTail:()=>tail, checkpointMessages:rows=>rows,
         callLLMStreaming:(input,a,b,c,done)=>done({content:' saved '}),
@@ -62,7 +62,7 @@ for (const mode of ['failure','reject','persistent','rejected','interrupt','late
         const tail = {role:'tool'}, chat = {id:'x', messages:[tail]};
         const attempt = {}, interrupted = {}, saves = [];
         let summaries = 0;
-        const ns = await evalModules([src.slice(src.indexOf('async function compactCompletedBatch'), src.indexOf('function latestUserIsHook'))], ['compactCompletedBatch'], {globals:{
+        const ns = await evalModules([src.match(/var _API_VISIBLE_ROLES = .*;/)[0], src.match(/function isBatchUiRow[^]*?\n}/)[0], src.slice(src.indexOf('async function compactCompletedBatch'), src.indexOf('function latestUserIsHook'))], ['compactCompletedBatch'], {globals:{
             chats:{x:chat}, userInterruptedChats:interrupted, isChatPaused:()=>false,
             dueBatchTail:()=>tail._batchSummary ? undefined : tail, checkpointMessages:rows=>rows,
             callLLMStreaming:(input,a,b,c,done)=>{ summaries++; done({content:'summary'}); },

@@ -4,6 +4,7 @@
 // "~" in formatMetrics (ui/260) and the context gauge (ui/240).
 // Run: run_tests { files: ['test/estimated-usage-stats.test.js'] }
 var EX = await runFile('test/extract.js', { i18n: false });
+var contextSrc = euCut(await loadFile('src/js/core/030-config.js'), ['committedContextUsage']) + '\n';
 function euCut(src, names) {
     var mask = EX.codeMask(src);
     return names.map(function(n) {
@@ -81,7 +82,7 @@ describe('estimated usage stats', function() {
 
     test('getChatContextTokens: real input_tokens first, else est_input_tokens', async function() {
         var src = await loadFile('src/js/app/030-agent-loop.js');
-        var fn = new Function(euCut(src, ['getChatContextTokens']) + '\nreturn getChatContextTokens;')();
+        var fn = new Function(contextSrc + euCut(src, ['getChatContextTokens']) + '\nreturn getChatContextTokens;')();
         assert.strictEqual(fn({ messages: [{ role: 'assistant', metrics: { input_tokens: 0, est_input_tokens: 9000 } }] }), 9000);
         assert.strictEqual(fn({ messages: [{ role: 'assistant', metrics: { input_tokens: 500, est_input_tokens: 9000 } }] }), 500);
         assert.strictEqual(fn({ messages: [{ role: 'assistant', metrics: { isAggregate: true, est_input_tokens: 9000 } }] }), 0);
@@ -111,10 +112,10 @@ describe('estimated usage stats', function() {
         var env = { document: { getElementById: function(id) { return els[id] || null; } },
             chats: { c1: { messages: [{ role: 'assistant', content: 'x', metrics: { input_tokens: 0, est_input_tokens: 40000 } }] } },
             currentChatId: 'c1', getAssumedContextTokens: function() { return 200000; }, composerDraftTokens: function() { return 0; } };
-        var fn = new Function('env', 'with (env) {\n' + i18n + '\n' + th + '\n' + euCut(src, ['updateContextIndicator']) + '\nreturn updateContextIndicator;\n}')(env);
+        var fn = new Function('env', 'with (env) {\n' + i18n + '\n' + th + '\n' + contextSrc + euCut(src, ['updateContextIndicator']) + '\nreturn updateContextIndicator;\n}')(env);
         fn();
         assert.strictEqual(els['context-indicator'].style.display, 'flex');
         assert.strictEqual(els['context-indicator'].attrs['data-percentage'], '20');
-        assert.match(els['context-indicator'].title, /\(~40k tokens\)/);
+        assert.ok(els['context-indicator'].title.includes('(~' + (40000).toLocaleString() + ' / ' + (200000).toLocaleString() + ' tokens)'));
     }, { tags: ['unit'] });
 });

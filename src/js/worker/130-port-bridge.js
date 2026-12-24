@@ -869,6 +869,10 @@ function _handlePanelMessage(port, msg) {
                 // them through the existing mid-run injection path exactly as if the
                 // page had posted send-message to a running chat.
                 if (msg.chat && isRunning) _swRunAgentFlapRecover(msg);
+                // A run that is live now, or starts during the setup below, has
+                // this post's message and owns it. A deferred adopt starts its own
+                // watch: a run that ended before the adopt never saw the message.
+                var _raWatch = (!_raAdoptP && typeof _swWatchRunEnd === 'function') ? _swWatchRunEnd(msg.chatId) : null;
                 _swAdoptProvider(msg.currentProvider);
                 // SWM1F-1: a run-agent means the user intends this chat to run
                 // now, so clear any stale SW-side pause flag. Post-SW-move the
@@ -888,7 +892,7 @@ function _handlePanelMessage(port, msg) {
                 // and the session token aren't — without these gates a panel
                 // posting run-agent during a cold-boot race could fire the
                 // loop before ServiceNow tools have an authenticated session.
-                (_raAdoptP ? _raAdoptP.then(function() { return self._swBootReady; }) : (self._swBootReady || Promise.resolve()))
+                (_raAdoptP ? _raAdoptP.then(function(watch) { _raWatch = watch || null; return self._swBootReady; }) : (self._swBootReady || Promise.resolve()))
                     .then(function() { return Platform.ready; })
                     .then(function() { return loadApiProviders(); })
                     // Orchestrator §1: refresh the sub-agent tier-alias map
@@ -914,7 +918,7 @@ function _handlePanelMessage(port, msg) {
                     // skipped put here would lose the run's new messages on SW
                     // death. ensureChatPayloads never rejects.
                     .then(function() { return (typeof ensureChatPayloads === 'function') ? ensureChatPayloads(msg.chatId) : null; })
-                    .then(function() { return _swRunAgentAfterGate(msg.chatId); })
+                    .then(function() { return _raWatch ? _swRunAgentAfterWatch(msg.chatId, _raWatch) : _swRunAgentAfterGate(msg.chatId); })
                     .catch(function(e) {
                         // A gate failure (IDB/provider load) must surface — without
                         // this the user's run is silently dropped with no diagnostic.
@@ -952,21 +956,7 @@ function _handlePanelMessage(port, msg) {
             // posts on EVERY switch — with no chatId this is a pure adopt (safe
             // with no run active); the abort block below only fires for a
             // named, currently-running chat.
-            _swAdoptProvider(msg.providerId);
-            var pcid = msg.chatId;
-            if (pcid && runningChatIds[pcid]) {
-                providerChangedChats[pcid] = msg.providerId || true;
-                if (providerChangeBackoffResolversByChatId[pcid]) {
-                    try { providerChangeBackoffResolversByChatId[pcid](); } catch (e) {}
-                    delete providerChangeBackoffResolversByChatId[pcid];
-                }
-                if (interruptResolversByChatId[pcid]) {
-                    try { interruptResolversByChatId[pcid](); } catch (e) {}
-                }
-                if (currentStreamAbortControllers[pcid]) {
-                    try { currentStreamAbortControllers[pcid].abort(); } catch (e) {}
-                }
-            }
+            _swSelectProvider(msg.providerId, msg.chatId);
             return;
 
         case 'send-message':
@@ -995,11 +985,13 @@ function _handlePanelMessage(port, msg) {
             // stale here and the next send-message-started run used the old
             // one. Synchronous so the running fast path below also benefits
             // (the next LLM step of an un-pinned chat reads currentProvider).
-            _swAdoptProvider(msg.currentProvider);
             if (msg.chatId && runningChatIds[msg.chatId]) {
+                // No provider reload on this path: a just-added model needs one first.
+                _swSelectProvider(msg.currentProvider, null);
                 _swDispatchPanelSendMessage(msg);
                 return;
             }
+            _swAdoptProvider(msg.currentProvider);
             (self._swBootReady || Promise.resolve())
                 .then(function() { return Platform.ready; })
                 .then(function() { return loadApiProviders(); })
@@ -1325,6 +1317,7 @@ function _handlePanelMessage(port, msg) {
             // chat_payloads blobs (the page-side delete owns those; it has the
             // full pre-delete record AND a hydration gate).
             if (msg.chatId && msg.chat && msg.chat._deleted === true) {
+                if (typeof dropKeptToolRunsForChat === 'function') dropKeptToolRunsForChat(msg.chatId);
                 // H11: deleting a chat must also stop its sub-agents (the page's
                 // deleteChat only interrupts the chat's OWN run). Cascade-stop
                 // BEFORE swapping in the tombstone so the stop path's parent-
@@ -1983,12 +1976,18 @@ async function _swContinueChatLineage(fromChatId, toChatId, opts) {
             });
         }
     } catch (e) { /* counts only */ }
+    var _injMoved = null;
     try {
         // An un-flushed injection for a chat that is NOT running would never
-        // be consumed by the old chat — hand it to the head. When the head
+        // be consumed by the old chat — hand it to the head. A pure sub-agent
+        // notice moves even while the old chat is still running: its saved wake
+        // moves too, so leaving it would deliver it in both chats. Entries with
+        // user text, sendIds or images stay with the live run. When the head
         // already has one, MERGE (text + images) — never clobber, never drop.
-        if (typeof pendingInjectionsByChatId !== 'undefined' && pendingInjectionsByChatId[from]
-            && !(typeof runningChatIds !== 'undefined' && runningChatIds[from])) {
+        var _injPend = (typeof pendingInjectionsByChatId !== 'undefined') ? pendingInjectionsByChatId[from] : null;
+        var _injPure = !!(_injPend && _injPend.text && !_injPend.hasUserText && !(_injPend.sendIds && _injPend.sendIds.length) && !(_injPend.images && _injPend.images.length));
+        var _injLive = typeof runningChatIds !== 'undefined' && !!runningChatIds[from];
+        if (_injPend && (!_injLive || _injPure)) {
             var _injSrc = pendingInjectionsByChatId[from], _injEx = pendingInjectionsByChatId[to];
             if (!_injEx) { pendingInjectionsByChatId[to] = _injSrc; out.injection = 'moved'; }
             else {
@@ -1999,9 +1998,16 @@ async function _swContinueChatLineage(fromChatId, toChatId, opts) {
                 out.injection = 'merged';
             }
             delete pendingInjectionsByChatId[from];
+            if (_injLive) _injMoved = _injSrc;
         }
     } catch (e) { out.errors.push('injection: ' + ((e && e.message) || e)); }
     if (wakeP) { try { out.pendingWakeMoved = !!(await wakeP); } catch (e) { out.errors.push('pendingWake: ' + ((e && e.message) || e)); } }
+    if (_injMoved && !out.pendingWakeMoved && pendingInjectionsByChatId[to] && typeof persistPendingWake === 'function') {
+        try {
+            await persistPendingWake(to, _injMoved.text, null, { subNotices: _injMoved.subNotices });
+            if (SubAgents.drainPendingWakesForChat) SubAgents.drainPendingWakesForChat(to);
+        } catch (e) { out.errors.push('injectionWake: ' + ((e && e.message) || e)); }
+    }
     try {
         if (typeof _wsTransferOwnership === 'function') {
             var wsOut = {};
@@ -2194,6 +2200,7 @@ var SW_PROVIDER_SETTING_KEY = 'swCurrentProvider';
 var _swProviderAdopted = false;
 function _swAdoptProvider(name) {
     if (!name || typeof name !== 'string') return;
+    _swPendingProvider = ''; // the latest selection wins over a pending reload
     // Persist on the FIRST adoption of this SW lifetime even when the name
     // equals the bundle default (030-config.js seeds 'Opus 5.5'): otherwise a
     // user whose selection IS the default would never refresh the stored
@@ -2205,6 +2212,52 @@ function _swAdoptProvider(name) {
     if (typeof setSetting === 'function') {
         try { Promise.resolve(setSetting(SW_PROVIDER_SETTING_KEY, name)).catch(function() {}); }
         catch (e) { /* best-effort */ }
+    }
+}
+// A model added in the panel is not in this worker's list yet, and a running chat's
+// next step resolves the global name without reloading it ("Provider ... not found").
+// So reload before adopting an unknown name; known names stay synchronous. If the
+// name is still unknown after the reload, keep the working model and do not abort.
+// An empty list means a cold boot: every run start reloads the list there.
+var _swPendingProvider = '';
+function _swProviderUnknown(name) {
+    return !!name && typeof apiProviders !== 'undefined' && apiProviders.length > 0 && !getProviderById(name);
+}
+function _swSelectProvider(name, abortChatId) {
+    if (!_swProviderUnknown(name)) {
+        _swAdoptProvider(name);
+        _swAbortForProviderChange(abortChatId, name);
+        return;
+    }
+    if (_swPendingProvider === name && !abortChatId) return; // already reloading for it
+    _swPendingProvider = name;
+    Promise.resolve(loadApiProviders()).catch(function(e) {
+        console.warn('[port-bridge] provider reload failed', e);
+    }).then(function() {
+        // A newer selection cleared or replaced the pending name: only the abort remains.
+        if (_swPendingProvider === name) {
+            _swPendingProvider = '';
+            if (_swProviderUnknown(name)) {
+                console.warn('[port-bridge] provider "' + name + '" not found after reload; keeping "' + currentProvider + '"');
+                return;
+            }
+            _swAdoptProvider(name);
+        }
+        _swAbortForProviderChange(abortChatId, name);
+    });
+}
+function _swAbortForProviderChange(pcid, name) {
+    if (!pcid || !runningChatIds[pcid]) return;
+    providerChangedChats[pcid] = name || true;
+    if (providerChangeBackoffResolversByChatId[pcid]) {
+        try { providerChangeBackoffResolversByChatId[pcid](); } catch (e) {}
+        delete providerChangeBackoffResolversByChatId[pcid];
+    }
+    if (interruptResolversByChatId[pcid]) {
+        try { interruptResolversByChatId[pcid](); } catch (e) {}
+    }
+    if (currentStreamAbortControllers[pcid]) {
+        try { currentStreamAbortControllers[pcid].abort(); } catch (e) {}
     }
 }
 // Resume-gate fallback: only when NO panel has told this SW instance which
@@ -2456,11 +2509,64 @@ function _swRunAgentAdoptDeferred(msg) {
         .then(function() {
             var live = !!runningChatIds[id]
                 || !!(typeof _runCleanupGuard !== 'undefined' && _runCleanupGuard && _runCleanupGuard[id]);
-            if (live) { _swRunAgentFlapRecover(msg); return; }
-            if (!chats[id] || chats[id]._deleted) return;
-            _swRunAgentAdopt(msg);
+            if (live) _swRunAgentFlapRecover(msg);
+            else if (!chats[id] || chats[id]._deleted) return;
+            else _swRunAgentAdopt(msg);
+            return typeof _swWatchRunEnd === 'function' ? _swWatchRunEnd(id) : null;
         })
         .catch(function(e) { console.warn('[port-bridge] deferred run-agent adopt failed', id, e); });
+}
+
+// A run that is live when a run-agent post arrives, or starts during the post's
+// setup, takes the post's message. Starting another run once it ended sent a
+// request ending with its answer (400 "does not support assistant message
+// prefill"). Watch how the first run to end from here on ends: `reason` is set
+// at once, `ended` resolves with it, stop() removes the listeners.
+function _swWatchRunEnd(id) {
+    var watch = { reason: null };
+    watch.ended = new Promise(function(resolve) {
+        function done(reason) {
+            watch.stop();
+            watch.reason = reason;
+            resolve(reason);
+        }
+        function onFinished(e) {
+            if (e.chatId !== id) return;
+            // The run owned these rows; no later start may come to clear them.
+            _swClearIdleSendMarks(chats[id]);
+            done(e.reason);
+        }
+        function onCrashed(e) { if (e.chatId === id) done('crashed'); }
+        watch.stop = function() {
+            AgentEvents.off('runFinished', onFinished);
+            AgentEvents.off('runCrashed', onCrashed);
+        };
+        AgentEvents.on('runFinished', onFinished);
+        AgentEvents.on('runCrashed', onCrashed);
+    });
+    return watch;
+}
+
+// Gate tail for a watched post. No run since it arrived: start one. Otherwise
+// that run answered the message, or saved it for Retry (API error) or resume
+// (Stop). Only a crash, or input still queued, needs one more run. That run is
+// started as a resume (app/030): it takes the queue before its first request
+// and never re-asks a saved answer. It is not watched, so a second crash does
+// not restart it.
+function _swRunAgentAfterWatch(id, watch) {
+    if (!watch.reason && !runningChatIds[id]
+        && !(typeof _runCleanupGuard !== 'undefined' && _runCleanupGuard && _runCleanupGuard[id])) {
+        watch.stop();
+        return _swRunAgentAfterGate(id);
+    }
+    return watch.ended.then(function(reason) {
+        if (runningChatIds[id] || reason === 'paused') return;
+        var entry = pendingInjectionsByChatId[id];
+        var held = typeof _isHeldHandoffEntry === 'function' && _isHeldHandoffEntry(chats[id], entry);
+        if (reason !== 'crashed' && (!entry || held)) return; // HANDOFF-HOLD: a held notice starts no run
+        if (typeof markCheckpointResume === 'function') markCheckpointResume(id);
+        return _swRunAgentAfterGate(id);
+    });
 }
 
 // Tail of the run-agent gate chain. A chat that is still a skeleton after
@@ -2479,6 +2585,10 @@ function _swRunAgentStart(id, ok) {
         _swEmitRunCrashedIfIdle(id);
         return;
     }
+    // A resumed sub-agent must count against the pool; the claim is undone
+    // below if the run did not start.
+    var claimed = (typeof SubAgents !== 'undefined' && SubAgents && SubAgents.claimSlotForDirectRun)
+        ? SubAgents.claimSlotForDirectRun(id) : null;
     // Not returned into the gate chain (the panel's _pendingRunAgents
     // settles on events, not on this promise) — but the rejection must be
     // handled here: runAgent is async, so a loop crash would otherwise
@@ -2489,14 +2599,22 @@ function _swRunAgentStart(id, ok) {
     // runAgent sets this synchronously. Only now is the idle snapshot
     // replacement path fenced off by the running flag.
     if (runningChatIds[id]) _swClearIdleSendMarks(chats[id]);
+    else if (claimed) SubAgents.releaseSlot(claimed);
 }
 
 // Checkpoint resume: a skeleton whose hydration missed must not reach
 // runAgent — throw into the caller's existing failure handling instead.
+// The mark lets runAgent (app/030) finish a run whose answer is already saved
+// instead of asking the model again; set right before each call, consumed there.
 function _swResumeRunAgent(id) {
-    if (!_swIsMsgSkeleton(typeof chats !== 'undefined' ? chats[id] : null)) return runAgent(id);
+    var mark = function() { if (typeof markCheckpointResume === 'function') markCheckpointResume(id); };
+    if (!_swIsMsgSkeleton(typeof chats !== 'undefined' ? chats[id] : null)) {
+        mark();
+        return runAgent(id);
+    }
     return _swHydrateSkeleton(id).then(function(ok) {
         if (!ok) throw new Error('chat ' + id + ' transcript is evicted and could not be restored');
+        mark();
         return runAgent(id);
     });
 }

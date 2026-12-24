@@ -395,7 +395,9 @@ function fvUpgradeIn(root, name) {
         var pre = pres[i];
         if (pre.closest && pre.closest('.sdoc-diff, .sdoc-diff-wrap, .fv-wrap')) continue;
         var text = pre.textContent || '';
-        var html = fvViewerHtml(name, '', text, { truncated: text.length >= FV_UPSTREAM_CAP });
+        // Callers that know whether they cut the text say so; otherwise guess from the length.
+        var cut = pre.getAttribute('data-truncated');
+        var html = fvViewerHtml(name, '', text, { truncated: cut === null ? text.length >= FV_UPSTREAM_CAP : cut === 'true' });
         if (!html) return false;
         var tmp = document.createElement('div');
         tmp.innerHTML = html;

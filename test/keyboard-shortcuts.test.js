@@ -142,6 +142,28 @@ describe('keyboard shortcuts', function() {
         assert.strictEqual(paused, 1);
     });
 
+    test('synthetic (untrusted) Esc never pauses and stays available to other handlers; other shortcuts accept untrusted events', function() {
+        state = 'pause';
+        var stopped = 0;
+        var e = ev('Escape');
+        e.isTrusted = false;
+        e.stopPropagation = e.stopImmediatePropagation = function() { stopped++; };
+        M.kbdHandleKeydownCapture(e);
+        assert.strictEqual(paused, 0, 'untrusted Esc must not pause');
+        assert.strictEqual(e.defaultPrevented, false, 'untrusted Esc is left to the Esc ladder');
+        assert.strictEqual(stopped, 0, 'untrusted Esc keeps propagating');
+        e = ev('Escape');
+        e.isTrusted = true;
+        M.kbdHandleKeydownCapture(e);
+        assert.strictEqual(paused, 1, 'a real Esc pauses');
+        assert.strictEqual(e.defaultPrevented, true);
+        var mac = M.kbdIsMac();
+        e = ev('s', { meta: mac, ctrl: !mac, shift: true });
+        e.isTrusted = false;
+        M.kbdHandleKeydown(e);
+        assert.strictEqual(sidebarToggles, 1, 'other shortcuts still run on untrusted events');
+    });
+
     test('held keys (e.repeat) never re-fire toggles; Alt+Up/Down may repeat', function() {
         var mac = M.kbdIsMac();
         var e = ev('s', { meta: mac, ctrl: !mac, shift: true });

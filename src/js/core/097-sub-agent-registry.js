@@ -95,10 +95,10 @@ var SUBAGENT_SATURATION_RATIO       = 0.5;
 // #3 (Phase 4, flag P4_SUB_SATURATION_HARDSTOP): a sub at >= HARDSTOP_PCT of
 // its assumed window gets ONE mandatory `_saturationHardStop` context row;
 // if it still has not reported after GRACE_TURNS further assistant turns the
-// loop auto-reports need_input on its behalf (app/030-agent-loop.js
-// maybeSubSaturationHardStop). Read with typeof guards in the loop.
-var SUBAGENT_HARDSTOP_PCT           = 60;
-var SUBAGENT_HARDSTOP_GRACE_TURNS   = 2;
+// app auto-reports need_input on its behalf (app/030-agent-loop.js
+// maybeSubSaturationHardStop). One turn only: little context is left at 90%. Read with typeof guards in the loop.
+var SUBAGENT_HARDSTOP_PCT           = 90;
+var SUBAGENT_HARDSTOP_GRACE_TURNS   = 1;
 var SUBAGENT_DEFAULT_SUMMARY_KB = 4;
 // #15: spawn arg `summary_cap_kb` overrides the per-sub report summary cap.
 // Item 6: literal-newline normaliser for sub → parent text (report_to_parent
@@ -270,6 +270,7 @@ var SUB_AGENT_PREAMBLE = [
     '- `data`: unless your task declares an "Expected output schema" (which wins), use {task, findings, evidence: [...], confidence: "high"|"medium"|"low", open_questions: [...]} — task = one-line restatement of what you understood, findings = the distilled result, evidence = concrete pointers per claim (sys_ids, file paths + line numbers, URLs), open_questions = what you could not resolve.',
     '- Put larger payloads in `artifacts` (doc_ids, file_ids), never long lists/dumps in `summary`; only if a result is too long for `summary`/`data`, stage it in a `chat`-scoped smart doc (`document` scope:"chat" — your parent can read it) and list its doc_id in `artifacts`. Never create `shared` documents unless the user or your task explicitly asks for one.',
     '- Handoffs: never write a handoff/handover document. If you stop early (context limit, blocked), the handover — what is done, what is left, exact next steps — goes in the report itself; the parent seeds any successor from it.',
+    '- Context limits: the app sends context-limit messages as separate messages in this chat, never inside tool results. When one arrives, follow it: stop and call `report_to_parent`.',
     '- The parent is blocked on your report: stay focused and brief, and return `status:"done"` as soon as the task is genuinely complete.'
 ].join('\n');
 
@@ -1488,6 +1489,15 @@ function _drainPool() {
             i++;
             continue;
         }
+        // DIRECT-PAUSE: the user paused this sub. Keep its entry (a message or
+        // wake queued it) and let later subs start. Resume removes the entry
+        // (claimSlotForDirectRun). Starting it here would only end as paused
+        // again and send the parent another notice.
+        if (typeof pausedChats !== 'undefined' && pausedChats[rec.chat_id]
+                && chats[rec.chat_id] && chats[rec.chat_id].pausedByUser === true) {
+            i++;
+            continue;
+        }
         // Orchestrator §5: per-group cap. A sub whose connection group is at
         // capacity is SKIPPED (keeps its queue position — fairness preserved,
         // FIFO across parents), letting later subs on OTHER groups start.
@@ -1589,6 +1599,21 @@ function _releasePoolSlot(agentId) {
         delete _subPool.running[agentId];
         _drainPool();
     }
+}
+
+// DIRECT-PAUSE: the panel's Resume starts the run itself (worker/130), not
+// through _drainPool. Count that run against the pool: soft over-cap like the
+// boot resume, and drop any queue entry so the pool cannot start it twice.
+// Returns the agent id when a slot was claimed here, else null.
+function claimSlotForDirectRun(chatId) {
+    var rec = _subRecByChatId(chatId);
+    if (!rec || rec.state !== 'running') return null;
+    var qi = _subPool.queue.indexOf(rec.agent_id);
+    if (qi >= 0) _subPool.queue.splice(qi, 1);
+    if (_subPool.running[rec.agent_id]) return null;
+    _subPool.running[rec.agent_id] = _poolGroupFor(rec).key;
+    _notifyListeners();
+    return rec.agent_id;
 }
 
 // Fix 4: a wake's inbox delivery failed (hydrate miss — _wDeliver in
@@ -3626,6 +3651,8 @@ function _drainOnePendingWake(rec) {
     // A live run consumes the in-memory queue itself, or — after an SW death
     // wiped it — finishes and lets the next tick deliver. Never inject here.
     if (typeof runningChatIds !== 'undefined' && runningChatIds[pcid]) return Promise.resolve();
+    // HANDOFF-HOLD (tools/020): keep the record until the new chat is linked.
+    if (typeof isHandoffHold === 'function' && isHandoffHold(pchat)) return Promise.resolve();
     // Nested parent that is itself a running sub (pool-tracked, may not be in
     // runningChatIds yet while queued).
     if (pchat.isSubAgent && pchat.subAgentId && _subPool.running[pchat.subAgentId]) return Promise.resolve();
@@ -3684,6 +3711,16 @@ function _drainOnePendingWake(rec) {
             }
         }
         // Rows present but unanswered — the run was lost (Mode C); fall through.
+    }
+    // Linked to a new chat: leave the record for the migration; if that never comes, move it.
+    var head = (typeof _subLineageHead === 'function' && _subLineageHead(pcid)) || pcid;
+    if (toPush.length && head !== pcid) {
+        var holdMs = (typeof HANDOFF_HOLD_MS !== 'undefined') ? HANDOFF_HOLD_MS : 30000;
+        if (Date.now() - (pchat.continuedAt || 0) < holdMs) return Promise.resolve();
+        if (chats[head] && !chats[head]._deleted) {
+            if (typeof forwardLineageInjection === 'function') forwardLineageInjection(pcid);
+            return _movePendingWake(pcid, head);
+        }
     }
     var attempts = rec.attempts || 0;
     // PR626-FU (M1): consume the in-memory injection entry (if any) into the
@@ -3885,6 +3922,8 @@ function _fireAgentMessageWake(pcid, entry) {
         // Running: that run already holds the rows (pushed before it claimed
         // the chat) — no second run.
         if (typeof runningChatIds !== 'undefined' && runningChatIds[pcid]) return false;
+        // HANDOFF-HOLD: the durable record keeps the notice.
+        if (typeof isHandoffHold === 'function' && isHandoffHold(pchat)) return false;
         // REG391-1 pause respect (same flags as the idle arm): rows stay
         // parked; the durable record waits for the manual resume.
         try {
@@ -4042,6 +4081,9 @@ function _wakeParentOnReport(rec, report, opts) {
         }
         // (1) Parent blocked in await_handle — the settle delivers; skip.
         if (opts.hadAwaiters && live) return false;
+        // HANDOFF-HOLD: queue like a live parent. After the awaiter check: no
+        // run is left to receive the settle, so skipping would drop the report.
+        if (!live && typeof isHandoffHold === 'function' && isHandoffHold(chats[pcid])) live = true;
         // NL-FIX: keep the summary's LINE STRUCTURE in the notice. The old
         // first-line-only cut (split('\n')[0]) silently dropped every line
         // after the first from multi-line report summaries, which read as
@@ -4576,6 +4618,7 @@ function _notifySubLifecycle(rec, headline) {
             var prec = _subAgents[chats[pcid].subAgentId];
             live = !!(prec && _subPool.running[prec.agent_id]);
         }
+        if (!live && typeof isHandoffHold === 'function' && isHandoffHold(chats[pcid])) live = true; // HANDOFF-HOLD
         if (live && typeof pendingInjectionsByChatId !== 'undefined') {
             _queueNoticeInjection(pcid, _lcNotice, [_lcMeta]);
             // WAKE-DUR (Mode A): the in-memory queue above dies with the MV3
@@ -5751,6 +5794,7 @@ function agentMessage(args, ctx, _regMissRetried) {
                         _amParentSub = _subAgents[chats[_amPcid].subAgentId] || null;
                         if (!_amLive && _amParentSub) _amLive = !!_subPool.running[_amParentSub.agent_id];
                     }
+                    if (!_amLive && typeof isHandoffHold === 'function' && isHandoffHold(chats[_amPcid])) _amLive = true; // HANDOFF-HOLD
                     if (_amLive) {
                         // Live parent: coalesce into the mid-run injection
                         // queue + durable mirror (WAKE-DUR Mode A), exactly
@@ -6957,6 +7001,28 @@ function onSubAgentRunFinished(chatId, finishCtx) {
         return;
     }
 
+    // DIRECT-PAUSE: the USER paused this sub-agent itself (not its parent
+    // chat — that is _pausedByParentChat above). The run is unfinished: free
+    // the slot, keep the handle pending and tell the parent once. Must precede
+    // the trailing-user check below, which would clear the pause and re-queue.
+    // Parking also sets pausedChats, so the persisted user flag is required.
+    // Neither flag set any more = Resume landed while this old loop was still
+    // ending. No start was posted for a live chat, so re-queue it here.
+    var _directPaused = !!(chats[chatId] && chats[chatId].pausedByUser === true);
+    var _directResumed = !_directPaused && !(typeof pausedChats !== 'undefined' && pausedChats[chatId]);
+    if (finishCtx && finishCtx.paused && !_runErrored && rec.state === 'running'
+            && (_directPaused || _directResumed)) {
+        rec.last_activity_at = Date.now();
+        _subAgentsPersist(rec);
+        _releasePoolSlot(rec.agent_id);
+        if (_directResumed) {
+            if (_subPool.queue.indexOf(rec.agent_id) === -1) _subPool.queue.push(rec.agent_id);
+            _drainPool();
+        } else _notifySubLifecycle(rec, 'paused by the user — not finished; it continues, and its report arrives, when the user presses Resume');
+        _notifyListeners();
+        return;
+    }
+
     // BUG FIX (message-drop race): an agent_message arriving while the
     // loop was on its final no-tool-call turn would push a user message
     // (or stash pendingInjection) AFTER the loop had already decided to
@@ -7016,6 +7082,12 @@ function onSubAgentRunFinished(chatId, finishCtx) {
         _queueTransientRetry(rec, _runErrorMsg);
         return;
     }
+
+    // Hard stop: a sub that answered the mandatory context-limit row in plain
+    // text would otherwise be reported below as 'done'. No-op unless it was told
+    // to stop (app/030-agent-loop.js).
+    if (!_runErrored && typeof maybeSubSaturationHardStop === 'function'
+            && maybeSubSaturationHardStop(chats[chatId], chatId, true) === 'reported') return;
 
     if (rec.auto_report) {
         // Pull the last assistant text as a fallback summary.
@@ -7156,6 +7228,7 @@ function onSubAgentRunFinished(chatId, finishCtx) {
 // notice row + new run (respects user pause); idle sub-agent -> inbox
 // (drained on its next wake; never auto-wakes a sleeping/reported sub).
 function notifyChatOfBackgroundResult(chatId, text, sourceId) {
+    chatId = _subLineageHead(chatId) || chatId; // a continued chat's result belongs to the new chat
     try {
         if (!chatId || typeof chats === 'undefined' || !chats[chatId] || chats[chatId]._deleted) return false;
         var chat = chats[chatId];
@@ -7163,6 +7236,7 @@ function notifyChatOfBackgroundResult(chatId, text, sourceId) {
         var live = !!(typeof runningChatIds !== 'undefined' && runningChatIds[chatId]);
         var subRec = (chat.isSubAgent && chat.subAgentId) ? (_subAgents[chat.subAgentId] || null) : null;
         if (!live && subRec) live = !!_subPool.running[subRec.agent_id];
+        if (!live && typeof isHandoffHold === 'function' && isHandoffHold(chat)) live = true; // HANDOFF-HOLD
         if (live) {
             if (typeof pendingInjectionsByChatId === 'undefined') return false;
             _queueNoticeInjection(chatId, notice, []);
@@ -7239,6 +7313,8 @@ var SubAgents = {
     // message in a sub-agent chat; see recordSubAssistantMessage).
     recordAssistantMessage: recordSubAssistantMessage,
     onSubAgentRunFinished: onSubAgentRunFinished,
+    claimSlotForDirectRun: claimSlotForDirectRun,
+    releaseSlot: _releasePoolSlot,
     // PR-PAUSE (R1/R4): parent-pause propagation, called by the SW
     // toggle-pause handler (worker/130-port-bridge.js).
     pauseDescendantsOfChat: pauseDescendantsOfChat,

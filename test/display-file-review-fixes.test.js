@@ -17,6 +17,10 @@ function drfFile(dir, n, bytes) {
     dir._kids[n] = { kind: 'file', name: n, getFile: async function() { return { size: bytes.length, type: '', lastModified: 42, arrayBuffer: async function() { return bytes.slice().buffer; }, slice: function(a, b) { var s = bytes.slice(a, b); return { arrayBuffer: async function() { return s.buffer; } }; } }; } };
 }
 
+// Decode / encode stubs for displayFileThumb: a 40x30 image, thumbnail bytes 'QQ=='.
+function dfrCanvas() { this.getContext = function() { return { fillRect: function() {}, drawImage: function() {} }; }; this.convertToBlob = async function() { return new Blob(['A']); }; }
+function dfrB64() { return 'QQ=='; }
+
 describe('display file cards: review fixes', function() {
     test('F1: connected-folder paths become downloadable blob snapshots (not NOT_VIRTUAL)', async function() {
         var calls = [];
@@ -25,7 +29,8 @@ describe('display file cards: review fixes', function() {
             lfShareFile: async function() { calls.push('share'); throw new Error('NOT_VIRTUAL'); },
             lfAuthorizeSourceRead: async function(folder, path, o) { calls.push(['auth', folder, path, o && o.chatId]); return true; },
             lfSnapshotFile: async function(folder, path) { calls.push(['snap', folder, path]); return { file_id: 'file_1_2', name: 'a.png', mime: 'image/png', size: 4, lastModified: 7, bytes: new Uint8Array([1, 2, 3, 4]) }; },
-            fileStoreThumbnail: async function(blob) { calls.push(['thumb', blob instanceof Blob]); return { data_url: 'data:image/jpeg;base64,QQ==' }; }
+            createImageBitmap: async function(blob) { calls.push(['thumb', blob instanceof Blob]); return { width: 40, height: 30 }; },
+            OffscreenCanvas: dfrCanvas, _ufsBytesToB64: dfrB64
         } });
         var out = await m.resolveDisplayFiles({ template: 'file', folder: 'lf_photos', files: ['pics/a.png'] }, { chatId: 'chat_d' });
         var f = out.files[0];
@@ -69,7 +74,8 @@ describe('display file cards: review fixes', function() {
             resolveFile: async function() { return null; },
             lfAuthorizeSourceRead: async function(folder, path, o) { calls.push(['auth', folder, path, o && o.chatId]); return gate(); },
             lfSnapshotFile: async function(folder, path) { calls.push(['snap', folder, path]); return { file_id: 'file_snap', name: 'a.png', mime: 'image/png', size: 4, lastModified: 9, bytes: new Uint8Array([1, 2, 3, 4]) }; },
-            fileStoreThumbnail: async function(blob) { calls.push(['thumb', blob instanceof Blob]); return { data_url: 'data:image/jpeg;base64,QQ==' }; }
+            createImageBitmap: async function(blob) { calls.push(['thumb', blob instanceof Blob]); return { width: 40, height: 30 }; },
+            OffscreenCanvas: dfrCanvas, _ufsBytesToB64: dfrB64
         } });
         var out = await m.resolveDisplayFiles({ template: 'file', files: [{ file_id: 'file_cf' }, { file_id: 'file_vf' }] }, { chatId: 'chat_z' });
         var a = out.files[0], b = out.files[1];
@@ -165,7 +171,8 @@ describe('display file cards: review fixes', function() {
         var m = await loadModules([DRF_DISPLAY], { globals: {
             resolveFileMeta: async function(id) { return metas[id] || null; },
             resolveFile: async function(id) { full.push(id); return { blob: new Blob([new Uint8Array(1)]) }; },
-            fileStoreThumbnail: async function() { return { data_url: 'data:image/jpeg;base64,QQ==' }; }
+            createImageBitmap: async function() { return { width: 40, height: 30 }; },
+            OffscreenCanvas: dfrCanvas, _ufsBytesToB64: dfrB64
         } });
         var out = await m.resolveDisplayFiles({ template: 'file', files: [{ file_id: 'file_1_1' }, { file_id: 'file_2_2' }, { file_id: 'file_3_3' }] });
         assert.deepStrictEqual(out.files.map(function(f) { return [f.name, f.size, !!f.error, !!f.thumb]; }),

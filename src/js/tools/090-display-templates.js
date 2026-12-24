@@ -233,6 +233,55 @@ function renderDisplayPlaceholder(displayId) {
 }
 
 // ─── Helper ───
+// Language switch: rebuild every cached display in place, so the next render
+// shows translated labels. Entries are never deleted (smart documents keep
+// displays only here) and keep their old HTML when they cannot be rebuilt.
+function refreshDisplayStoreHtml() {
+    var count = 0;
+    Object.keys(_displayStore).forEach(function(id) {
+        var entry = _displayStore[id];
+        try {
+            var generator = DISPLAY_GENERATORS[entry.template];
+            if (!generator) return;
+            // The chat's copy is newer when a sync replaced it: checklist ticks
+            // are saved there (displayToggleCheck). Continued chats copy displays,
+            // so the open chat's copy wins over the others.
+            var args = entry.args;
+            [currentChatId].concat(Object.keys(chats)).some(function(cid) {
+                var saved = chats[cid] && chats[cid].displays && chats[cid].displays[id];
+                if (saved && saved.args) args = saved.args;
+                return !!saved;
+            });
+            var html = generator(args, id);
+            if (html) { entry.args = args; entry.html = html; count++; }
+        } catch (e) { /* keep the old HTML */ }
+    });
+    return count;
+}
+
+// Expanded cards / timeline events live only as a DOM class. Capture them before
+// a re-render and restore them after, keyed by display id, copy number (the same
+// display can be on screen twice) and position inside the display.
+function _displayExpandables(root) {
+    var copies = {}, out = [];
+    if (!root) return out;
+    root.querySelectorAll('.display-card-list[data-display-id], .display-timeline[data-display-id]').forEach(function(wrap) {
+        var id = wrap.getAttribute('data-display-id');
+        copies[id] = (copies[id] || 0) + 1;
+        wrap.querySelectorAll('.display-card, .display-tl-event').forEach(function(el, i) {
+            out.push({ key: id + '|' + copies[id] + '|' + i, el: el });
+        });
+    });
+    return out;
+}
+function captureExpandedDisplays(root) {
+    return _displayExpandables(root).filter(function(x) { return x.el.classList.contains('expanded'); }).map(function(x) { return x.key; });
+}
+function restoreExpandedDisplays(root, keys) {
+    if (!keys || !keys.length) return;
+    _displayExpandables(root).forEach(function(x) { if (keys.indexOf(x.key) >= 0) x.el.classList.add('expanded'); });
+}
+
 function escDisplay(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 // Shared named-color map (status cards, chart bars, etc.)
@@ -347,11 +396,11 @@ function displayFilterTable(tableId, query) {
 }
 
 // ─── Card List Template ───
-function generateCardList(args) {
+function generateCardList(args, displayId) {
     var cards = args.cards || [];
     if (!cards.length) return null;
 
-    var html = '<div class="display-template display-card-list">';
+    var html = '<div class="display-template display-card-list"' + (displayId ? ' data-display-id="' + escDisplay(displayId) + '"' : '') + '>';
     if (cards.length > 6) {
         html += '<input class="display-search" placeholder="' + escDisplay(t('Search cards...')) + '" oninput="displayFilterCards(this)">';
     }
@@ -521,11 +570,11 @@ function displayCopyCode(codeId, btn) {
 }
 
 // ─── Timeline Template ───
-function generateTimeline(args) {
+function generateTimeline(args, displayId) {
     var events = args.events || [];
     if (!events.length) return null;
 
-    var html = '<div class="display-template display-timeline">';
+    var html = '<div class="display-template display-timeline"' + (displayId ? ' data-display-id="' + escDisplay(displayId) + '"' : '') + '>';
     events.forEach(function(evt) {
         var tlColor = displaySafeToken(evt.color, '');
         var colorClass = tlColor ? ' display-tl-' + tlColor : '';
@@ -662,10 +711,19 @@ function displayToggleExpand(el) {
 // args.files: [{path?, file_id?, name?, description?}] (or path strings).
 // resolveDisplayFiles (async, page-only) enriches each entry BEFORE
 // executeDisplay stores the args, so persisted args re-render synchronously:
-// {file_id, name, mime, size, modified, thumb} or {error}.
+// {file_id, name, mime, size, modified, thumb, thumb_w, thumb_h, preview, can_open,
+// loc: {folder id, path}} or {error}.
 var DISPLAY_FILE_MAX = 20;
 // Thumbnails decode the whole image: skip them above this size.
 var DISPLAY_THUMB_MAX_BYTES = 10 * 1024 * 1024;
+// Saved thumbnail, per layout. sizes: long-edge px, tried in order until the
+// data URL fits `chars` (none fits -> type badge). About 2x the widest area:
+// 760px for one card, 160-330px in the grid. tall / wide: the source is
+// cropped to at most tall x its width / wide x its height, so a long
+// screenshot stays sharp across the card and hidden pixels are not saved. An
+// image inside the visible area (minW x minH, CSS px) is never cropped.
+var DISPLAY_THUMB_SINGLE = { sizes: [1520, 1040, 640], chars: 400000, tall: 0.8, wide: Infinity, minW: 760, minH: 280 };
+var DISPLAY_THUMB_GRID = { sizes: [480, 320, 192], chars: 60000, tall: 0.75, wide: 4, minW: 330, minH: 84 };
 var DISPLAY_FILE_KINDS = [
     ['pdf', /^pdf$/],
     ['doc', /^(docx?|odt|rtf|pages)$/],
@@ -719,7 +777,155 @@ function displayFileBaseName(f) {
     return String(n);
 }
 var DISPLAY_DOWNLOAD_ICON = '<svg class="display-file-dl-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
+var DISPLAY_FOLDER_ICON = '<svg class="display-file-dl-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 var DISPLAY_FILE_WARN_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>';
+
+// ─── File previews ───
+// Stored with the card (chat.displays), so they are read and kept small:
+// at most DISPLAY_PREVIEW_READ_BYTES are read per file, and at most
+// DISPLAY_PREVIEW_TEXT_MAX characters (or ROWS x COLS cells of CELL_MAX) saved.
+var DISPLAY_PREVIEW_READ_BYTES = 4096;
+var DISPLAY_PREVIEW_TEXT_MAX = 1200;
+var DISPLAY_PREVIEW_LINES = 14;
+var DISPLAY_PREVIEW_LINE_MAX = 160;
+var DISPLAY_PREVIEW_ROWS = 5;
+var DISPLAY_PREVIEW_COLS = 4;
+var DISPLAY_PREVIEW_CELL_MAX = 40;
+function displayFilePreviewType(name, mime) {
+    var ext = displayFileExt(name);
+    if (/^(csv|tsv)$/.test(ext) || (!ext && /^text\/(csv|tab-separated-values)/.test(String(mime || '')))) return 'table';
+    var kind = displayFileKind(ext, mime);
+    return kind === 'text' || kind === 'code' ? 'text' : '';
+}
+// Quote-aware, bounded: stops after DISPLAY_PREVIEW_ROWS rows.
+function displayParseDelimited(text, sep) {
+    var rows = [], row = [], cell = '', quoted = false;
+    for (var i = 0; i < text.length && rows.length < DISPLAY_PREVIEW_ROWS; i++) {
+        var c = text[i];
+        if (quoted) {
+            if (c !== '"') cell += c;
+            else if (text[i + 1] === '"') { cell += '"'; i++; }
+            else quoted = false;
+        } else if (c === '"' && cell === '') quoted = true;
+        else if (c === sep) { row.push(cell); cell = ''; }
+        else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+        else cell += c;
+    }
+    if (rows.length < DISPLAY_PREVIEW_ROWS && (cell || row.length)) { row.push(cell); rows.push(row); }
+    return rows;
+}
+// First bytes of a file -> {type:'text', text} | {type:'table', rows} | null
+// (binary, empty or not a text type).
+function displayFilePreviewFrom(bytes, name, mime) {
+    var type = displayFilePreviewType(name, mime);
+    if (!type || !bytes || !bytes.length) return null;
+    var head = bytes.subarray(0, DISPLAY_PREVIEW_READ_BYTES), text;
+    if (head.indexOf(0) !== -1) return null;
+    // stream:true tolerates a character cut at the end of the prefix.
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: true }); } catch (e) { return null; }
+    text = text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+    if (!text.trim()) return null;
+    if (type === 'text') {
+        return { type: 'text', text: text.split('\n').slice(0, DISPLAY_PREVIEW_LINES).map(function(l) { return l.slice(0, DISPLAY_PREVIEW_LINE_MAX); }).join('\n').slice(0, DISPLAY_PREVIEW_TEXT_MAX) };
+    }
+    var first = text.split('\n')[0], sep = '\t';
+    if (displayFileExt(name) !== 'tsv') sep = [',', ';', '\t'].reduce(function(a, b) { return first.split(b).length > first.split(a).length ? b : a; });
+    return { type: 'table', rows: displayParseDelimited(text, sep).map(function(r) {
+        return r.slice(0, DISPLAY_PREVIEW_COLS).map(function(c) { return c.replace(/\s+/g, ' ').trim().slice(0, DISPLAY_PREVIEW_CELL_MAX); });
+    }) };
+}
+// Image blob -> {data_url, width, height} (width / height: real size of the
+// cropped source) or null. Decodes once, never upscales.
+async function displayFileThumb(blob, spec) {
+    if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return null;
+    var bmp = null;
+    try {
+        bmp = await createImageBitmap(blob);
+        var sw = Math.max(1, Math.round(Math.min(bmp.width, Math.max(spec.minW, bmp.height * spec.wide))));
+        var sh = Math.max(1, Math.round(Math.min(bmp.height, Math.max(spec.minH, bmp.width * spec.tall))));
+        // Same focus point as object-position in .display-file-thumb.
+        var sx = (bmp.width - sw) * 0.5, sy = (bmp.height - sh) * 0.2;
+        for (var i = 0; i < spec.sizes.length; i++) {
+            var scale = Math.min(1, spec.sizes[i] / Math.max(sw, sh));
+            var w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
+            var canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); // JPEG has no alpha
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+            var out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+            var url = 'data:image/jpeg;base64,' + _ufsBytesToB64(new Uint8Array(await out.arrayBuffer()));
+            if (url.length <= spec.chars) return { data_url: url, width: sw, height: sh };
+        }
+    } catch (e) {
+    } finally {
+        if (bmp && bmp.close) bmp.close();
+    }
+    return null;
+}
+// Preview area HTML, or '' when the entry has none (older cards, other types).
+// The saved data is re-checked and re-capped: everything is escaped text.
+// width / height carry the real image size: the CSS only ever shrinks the box
+// from there. Older cards have neither and show their 96px thumbnail centred.
+function displayFilePreviewHtml(f, multi) {
+    var thumb = typeof f.thumb === 'string' && f.thumb.length <= (multi ? DISPLAY_THUMB_GRID : DISPLAY_THUMB_SINGLE).chars ? f.thumb : '';
+    if (/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(thumb)) {
+        var tw = Math.floor(Number(f.thumb_w)), th = Math.floor(Number(f.thumb_h));
+        var dims = tw > 0 && th > 0 && tw < 1e6 && th < 1e6 ? ' width="' + tw + '" height="' + th + '"' : '';
+        return '<div class="display-file-preview display-file-preview--image" aria-hidden="true"><img class="display-file-thumb" src="' + escDisplay(thumb) + '"' + dims + ' alt=""></div>';
+    }
+    var p = f.preview;
+    if (!p || typeof p !== 'object') return '';
+    if (p.type === 'text' && typeof p.text === 'string' && p.text.trim()) {
+        return '<div class="display-file-preview display-file-preview--text" aria-hidden="true"><div class="display-file-text" dir="' + (displayFileKind(displayFileExt(displayFileBaseName(f)), f.mime) === 'code' ? 'ltr' : 'auto') + '">' + escDisplay(p.text.slice(0, DISPLAY_PREVIEW_TEXT_MAX)) + '</div></div>';
+    }
+    if (p.type === 'table' && Array.isArray(p.rows) && p.rows.length) {
+        return '<div class="display-file-preview display-file-preview--table" aria-hidden="true"><div class="display-file-table">' + p.rows.slice(0, DISPLAY_PREVIEW_ROWS).map(function(r) {
+            return '<div class="display-file-tr">' + (Array.isArray(r) ? r : []).slice(0, DISPLAY_PREVIEW_COLS).map(function(c) {
+                return '<div class="display-file-td" dir="auto">' + escDisplay(String(c == null ? '' : c).slice(0, DISPLAY_PREVIEW_CELL_MAX)) + '</div>';
+            }).join('') + '</div>';
+        }).join('') + '</div></div>';
+    }
+    return '';
+}
+// Viewer kind for Open ('' = no viewer, no button). Same viewers as the
+// Documents page preview (tools/110-smart-documents.js).
+function displayFileOpenKind(name, mime) {
+    var ext = displayFileExt(name), m = String(mime || '').toLowerCase();
+    if (displayFilePreviewType(name, mime)) return 'text';
+    if (/^(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(ext)) return 'image';
+    if (/^(mp4|m4v|webm|ogv|mov)$/.test(ext)) return 'video';
+    if (ext === 'ogg') return /^video\//.test(m) ? 'video' : 'audio';
+    if (/^(mp3|wav|oga|m4a|flac|aac|opus)$/.test(ext)) return 'audio';
+    if (ext === 'pdf') return 'pdf';
+    if (ext && displayFileKind(ext) !== 'file') return ''; // known type without a viewer
+    if (/^image\/(png|jpeg|gif|webp|svg\+xml|bmp|avif)$/.test(m)) return 'image';
+    if (/^video\/(mp4|webm|ogg|quicktime)$/.test(m)) return 'video';
+    if (/^audio\//.test(m)) return 'audio';
+    return m === 'application/pdf' ? 'pdf' : '';
+}
+// Types neither list knows (.toml, .env): Agent Files shows them when the content is text.
+function displayFileUnknownType(name, mime) { return !displayFileOpenKind(name, mime) && displayFileKind(displayFileExt(name), mime) === 'file'; }
+function displayFileIsText(head) {
+    if (!head || head.indexOf(0) !== -1) return false;
+    try { new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: true }); return true; } catch (e) { return false; }
+}
+// ─── File location (Open in folder) ───
+// {folder, path}: folder id and normalised path, never a handle. null = no folder.
+function displayFolderId(ref) {
+    if (typeof lfIsVirtualFolderRef === 'function' ? lfIsVirtualFolderRef(ref) : (ref == null || ref === '' || ref === 'virtual')) return 'virtual';
+    return typeof ref === 'string' ? ref : '';
+}
+function displayFileLoc(folder, path) {
+    if (typeof path !== 'string') return null;
+    var id = displayFolderId(folder);
+    if (!id) return null;
+    var segs = path.replace(/\\/g, '/').split('/').map(function(s) { return s.trim(); }).filter(function(s) { return s && s !== '.'; });
+    return segs.length && segs.indexOf('..') === -1 ? { folder: id, path: segs.join('/') } : null;
+}
+// Cards saved before `loc` existed: their path, in args.folder (id or label).
+function displayFileSavedLoc(f, args) {
+    return f.loc && typeof f.loc === 'object' ? displayFileLoc(f.loc.folder, f.loc.path) : displayFileLoc(args.folder, f.path);
+}
 
 function generateFile(args) {
     var files = displayFileEntries(args || {});
@@ -741,34 +947,133 @@ function generateFile(args) {
         var ok = !!f.file_id && !f.error;
         var ext = displayFileExt(name);
         var kind = ok ? displayFileKind(ext, f.mime) : 'missing';
-        html += '<li class="display-file display-file--' + kind + (ok ? '' : ' display-file-error') + '">';
-        html += '<div class="display-file-icon" aria-hidden="true">';
-        if (!ok) html += DISPLAY_FILE_WARN_ICON;
-        else if (f.thumb && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(String(f.thumb))) html += '<img class="display-file-thumb" src="' + escDisplay(f.thumb) + '" alt="">';
-        else html += '<span class="display-file-ext">' + escDisplay((ext || kind).slice(0, 4).toUpperCase()) + '</span>';
-        html += '</div><div class="display-file-body">';
-        html += '<div class="display-file-name" title="' + escDisplay(f.path || name) + '">' + escDisplay(name || t('Unknown')) + '</div>';
+        var preview = ok ? displayFilePreviewHtml(f, multi) : '';
+        var canOpen = ok && (!!displayFileOpenKind(name, f.mime) || f.can_open === true);
+        var loc = ok ? displayFileSavedLoc(f, args) : null;
+        var data = ok ? ' data-file-id="' + escDisplay(f.file_id) + '" data-name="' + escDisplay(name) + '"' : '';
+        var locData = loc ? ' data-folder="' + escDisplay(loc.folder) + '" data-path="' + escDisplay(loc.path) + '"' : '';
+        var openAttrs = ' data-display-open' + data + locData + ' aria-label="' + escDisplay(t('Open') + ': ' + name) + '" onclick="displayFileOpen(this)"';
+        var badge = '<div class="display-file-icon" aria-hidden="true">' + (ok ? '<span class="display-file-ext">' + escDisplay((ext || kind).slice(0, 4).toUpperCase()) + '</span>' : DISPLAY_FILE_WARN_ICON) + '</div>';
+        html += '<li class="display-file display-file--' + kind + (ok ? '' : ' display-file-error') + (preview ? ' display-file-has-preview' : '') + '">';
+        // Grid cards always have the area (badge centred) so they line up; a
+        // single card without a preview stays compact.
+        var area = preview || (multi ? '<div class="display-file-preview display-file-preview--badge">' + badge + '</div>' : '');
+        html += multi && canOpen ? '<div class="display-file-preview-hit" onclick="displayFileOpenFromPreview(this)">' + area + '</div>' : area;
+        html += '<div class="display-file-footer">' + (preview || multi ? '' : badge) + '<div class="display-file-body">';
+        var nameTag = multi && canOpen ? 'button' : 'div';
+        html += '<' + nameTag + (nameTag === 'button' ? ' type="button"' + openAttrs : '') + ' class="display-file-name" title="' + escDisplay(f.path || name) + '">' + escDisplay(name || t('Unknown')) + '</' + nameTag + '>';
         var meta = [];
         if (ok) {
-            var sz = displayFileSize(f.size); if (sz) meta.push(sz);
             meta.push(ext ? ext.toUpperCase() : (f.mime || t('File')));
-            var dt = displayFileDate(f.modified); if (dt) meta.push(dt);
+            var sz = displayFileSize(f.size); if (sz) meta.push(sz);
         } else {
             meta.push(t('File not found'));
         }
-        html += '<div class="display-file-meta">' + meta.map(function(x) { return '<span>' + escDisplay(x) + '</span>'; }).join('<span class="display-file-dot" aria-hidden="true">\u00b7</span>') + '</div>';
-        if (!ok && f.error) html += '<div class="display-file-errmsg">' + escDisplay(f.error) + '</div>';
+        var dt = ok ? displayFileDate(f.modified) : '';
+        html += '<div class="display-file-meta"' + (dt ? ' title="' + escDisplay(dt) + '"' : '') + '>' + meta.map(function(x) { return '<span>' + escDisplay(x) + '</span>'; }).join('<span class="display-file-dot" aria-hidden="true">\u00b7</span>') + '</div>';
+        if (!ok && f.error) html += '<div class="display-file-errmsg" title="' + escDisplay(f.error) + '">' + escDisplay(f.error) + '</div>';
         if (f.description) html += '<div class="display-file-desc">' + escDisplay(f.description) + '</div>';
         html += '</div>';
         if (ok) {
-            html += '<button type="button" class="display-file-dl" data-file-id="' + escDisplay(f.file_id) + '" data-name="' + escDisplay(name) + '" aria-label="' + escDisplay(t('Download') + ': ' + name) + '" onclick="displayFileDownload(this)">';
-            html += DISPLAY_DOWNLOAD_ICON + '<span class="display-file-dl-label" aria-live="polite">' + escDisplay(t('Download')) + '</span></button>';
+            html += '<div class="display-file-actions">';
+            if (!multi && canOpen) html += '<button type="button" class="display-file-open"' + openAttrs + '>' + escDisplay(t('Open')) + '</button>';
+            if (loc) {
+                html += '<button type="button" class="display-file-open display-file-reveal"' + locData + (multi ? ' title="' + escDisplay(t('Open in folder')) + '"' : '') + ' aria-label="' + escDisplay(t('Open in folder') + ': ' + name) + '" onclick="displayFileReveal(this)">';
+                html += DISPLAY_FOLDER_ICON + '<span class="display-file-reveal-label">' + escDisplay(t('Open in folder')) + '</span></button>';
+            }
+            html += '<button type="button" class="display-file-dl"' + data + (multi ? ' title="' + escDisplay(t('Download')) + '"' : '') + ' aria-label="' + escDisplay(t('Download') + ': ' + name) + '" onclick="displayFileDownload(this)">';
+            html += DISPLAY_DOWNLOAD_ICON + '<span class="display-file-dl-label" aria-live="polite">' + escDisplay(t('Download')) + '</span></button></div>';
         }
-        html += '</li>';
+        html += '</div></li>';
     });
     html += '</ul></div>';
     return html;
 }
+
+// Open: the Documents page viewers (tools/110-smart-documents.js) in the shared
+// overlay. Agent Files go through sdocPreviewFile, the same opener as their row
+// there; other cards (screenshots, attachments, snapshots of connected folders)
+// are fed from the card's file_id. Both use displayFileBody. Text goes in as an
+// escaped <pre>, which the smart viewer (112-file-viewers.js) upgrades by file
+// type: Markdown is shown formatted, sanitized by fvSanitizeHtml; HTML files are
+// shown as code. SVG goes through <img>. Media, PDF and images stream a blob:
+// URL. Text reads a bounded prefix; data-truncated says whether that cut the file.
+var DISPLAY_OPEN_TEXT_BYTES = 400000;
+async function displayFileBody(blob, name, mime, objUrl) {
+    var kind = displayFileOpenKind(name, mime) || sdocPreviewKind(name, mime), body = '';
+    if (blob.size > SDOC_PREVIEW_MAX_BYTES && kind !== 'text') return sdocNoPreviewHtml(t('Too large to preview ({size}).', { size: displayFileSize(blob.size) }), objUrl(blob), name);
+    if (kind === 'text' || !kind) {
+        var bytes = new Uint8Array(await blob.slice(0, DISPLAY_OPEN_TEXT_BYTES).arrayBuffer());
+        var cut = blob.size > bytes.length;
+        // The smart viewer has its own notice; plain text gets an ellipsis.
+        var tail = cut && !(typeof fvKind === 'function' && fvKind(name)) ? '\n\u2026' : '';
+        var isText = kind ? bytes.subarray(0, 8000).indexOf(0) === -1 : displayFileIsText(bytes.subarray(0, 8000));
+        if (isText) body = '<pre class="wsf-code" data-truncated="' + cut + '">' + escDisplay(new TextDecoder('utf-8').decode(bytes, { stream: true }) + tail) + '</pre>';
+    } else if (kind === 'image') {
+        body = '<img class="sdoc-file-preview-img" alt="' + escDisplay(name) + '" src="' + escDisplay(objUrl(new Blob([blob], { type: sdocImageMime(name) || mime }))) + '">';
+    } else {
+        body = sdocMediaHtml(kind, objUrl(kind === 'pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob), name);
+    }
+    return body || sdocNoPreviewHtml(t('No preview available for this file type.'), objUrl(blob), name);
+}
+// The transcript can re-render while the viewer is open: find the same card again.
+function displayFileFocusBack(btn) {
+    var fileId = btn.getAttribute('data-file-id');
+    return function() {
+        if (btn.isConnected !== false) return btn;
+        var els = document.querySelectorAll('[data-display-open]');
+        for (var i = 0; i < els.length; i++) if (els[i].getAttribute('data-file-id') === fileId) return els[i];
+        return null;
+    };
+}
+async function displayFileOpen(btn) {
+    if (!btn || btn.disabled) return null;
+    var fileId = btn.getAttribute('data-file-id'), name = btn.getAttribute('data-name') || '';
+    var folder = btn.getAttribute('data-folder'), path = btn.getAttribute('data-path');
+    var urls = [];
+    var revoke = function() { while (urls.length) URL.revokeObjectURL(urls.pop()); };
+    var objUrl = function(b) { var u = URL.createObjectURL(b); urls.push(u); return u; };
+    btn.disabled = true;
+    try {
+        if (typeof _sdocOverlay !== 'function' || typeof resolveFileMeta !== 'function') throw new Error('viewer unavailable');
+        var r = null;
+        if (!(folder && path)) {
+            r = await resolveFileMeta(fileId);
+            if (!r) throw new Error(t('File not found: {id}', { id: fileId }));
+            if (r.kind === 'folder') { folder = r.folder; path = r.path; }
+        }
+        if (path && displayFolderId(folder) === 'virtual' && typeof sdocPreviewFile === 'function') {
+            var src = { id: 'lf:virtual', type: 'virtual', folderId: 'virtual', label: typeof LOCAL_FOLDER_VIRTUAL_LABEL === 'string' ? LOCAL_FOLDER_VIRTUAL_LABEL : 'Agent Files' };
+            btn.disabled = false; // the viewer hands focus back to it
+            return await sdocPreviewFile(src, path, { returnFocus: displayFileFocusBack(btn) });
+        }
+        if (!r) r = await resolveFileMeta(fileId);
+        if (!r) throw new Error(t('File not found: {id}', { id: fileId }));
+        var blob = r.blob || (r.kind === 'folder' ? (await lfGetFile(r.folder, r.path)).file : null);
+        if (!blob) throw new Error(t('File not found: {id}', { id: fileId }));
+        var size = displayFileSize(blob.size), body = await displayFileBody(blob, name, r.mime, objUrl);
+        btn.disabled = false;
+        return _sdocOverlay(name, (size ? '<div class="wsf-file-meta">' + escDisplay(size) + '</div>' : '') + body, { onClose: revoke, returnFocus: displayFileFocusBack(btn) });
+    } catch (e) {
+        revoke();
+        btn.disabled = false;
+        if (typeof showSnackbar === 'function') showSnackbar(t('Could not load {file}: {error}', { file: name, error: String((e && e.message) || e) }), 'error');
+        return null;
+    }
+}
+// Mouse shortcut on a grid preview: same as its name button, which has the
+// label, the keyboard access and the focus afterwards.
+function displayFileOpenFromPreview(el) {
+    var card = el && el.closest ? el.closest('.display-file') : null;
+    return displayFileOpen(card && card.querySelector('[data-display-open]'));
+}
+// Open in folder: Agent Files at the file's folder (tools/110 sdocRevealFile).
+async function displayFileReveal(btn) {
+    if (!btn || btn.disabled || typeof sdocRevealFile !== 'function') return false;
+    btn.disabled = true;
+    try { return await sdocRevealFile(btn.getAttribute('data-folder'), btn.getAttribute('data-path')); } finally { btn.disabled = false; }
+}
+
 
 // Button states: idle -> Opening... -> Opened (resets) | Failed, retry.
 function displayFileDownload(btn) {
@@ -815,6 +1120,7 @@ async function displayFileDownloadAll(btn) {
 //    not loaded).
 //  - file_id: metadata only (resolveFileMeta: no byte read for folder
 //    pointers); bytes are loaded only for a capped image thumbnail.
+// Text / CSV previews read only the first DISPLAY_PREVIEW_READ_BYTES.
 async function resolveDisplayFiles(args, options) {
     var out = Object.assign({}, args);
     var folder = args.folder || 'virtual';
@@ -823,21 +1129,26 @@ async function resolveDisplayFiles(args, options) {
     if (omitted) out.files_omitted = omitted;
     var isImg = function(m) { return /^image\//.test(m || ''); };
     var thumbable = function(e) { return isImg(e.mime) && !(Number(e.size) > DISPLAY_THUMB_MAX_BYTES); };
-    out.files = await Promise.all(displayFileEntries(args).map(async function(f) {
+    var entries = displayFileEntries(args);
+    var thumbSpec = entries.length > 1 ? DISPLAY_THUMB_GRID : DISPLAY_THUMB_SINGLE;
+    out.files = await Promise.all(entries.map(async function(f) {
         var e = Object.assign({}, f);
+        // only ever built here, from the file itself
+        delete e.preview; delete e.thumb; delete e.thumb_w; delete e.thumb_h; delete e.loc; delete e.can_open;
         if (e.error) return e;
         try {
-            var blob = null;
+            var blob = null, head = null;
             if (e.path && !isVirtual) {
                 if (typeof lfAuthorizeSourceRead !== 'function') throw new Error('Reading "' + e.path + '" is not permitted: the local_folder:read permission gate is unavailable here.');
                 await lfAuthorizeSourceRead(folder, e.path, options);
                 var sn = await lfSnapshotFile(folder, e.path);
-                e.file_id = sn.file_id; e.name = e.name || sn.name; e.mime = sn.mime; e.size = sn.size; e.modified = sn.lastModified;
+                e.file_id = sn.file_id; e.name = e.name || sn.name; e.mime = sn.mime; e.size = sn.size; e.modified = sn.lastModified; e.loc = displayFileLoc(sn.folder || folder, sn.path || e.path);
+                head = sn.bytes;
                 if (thumbable(e) && sn.bytes) blob = new Blob([sn.bytes], { type: sn.mime });
             } else if (e.path) {
                 var sh = await lfShareFile(folder, e.path, { card: false });
-                e.file_id = sh.file_id; e.name = e.name || sh.name; e.mime = sh.mime; e.size = sh.size;
-                try { var st = await lfStatFile(folder, e.path, 32); e.modified = st.lastModified; } catch (x) {}
+                e.file_id = sh.file_id; e.name = e.name || sh.name; e.mime = sh.mime; e.size = sh.size; e.loc = displayFileLoc('virtual', e.path);
+                try { var st = await lfStatFile(folder, e.path, displayFilePreviewType(e.name, e.mime) || displayFileUnknownType(e.name, e.mime) ? DISPLAY_PREVIEW_READ_BYTES : 32); e.modified = st.lastModified; head = st.head; } catch (x) {}
                 if (thumbable(e) && typeof lfGetFile === 'function') { try { blob = (await lfGetFile(folder, e.path)).file; } catch (x) {} }
             } else if (e.file_id) {
                 var r = typeof resolveFileMeta === 'function' ? await resolveFileMeta(e.file_id) : await resolveFile(e.file_id);
@@ -845,15 +1156,24 @@ async function resolveDisplayFiles(args, options) {
                 // A pointer into a connected (non-virtual) folder is not
                 // downloadable (file-download only serves virtual pointers):
                 // snapshot it like a connected-folder path, behind the same gate.
+                // The snapshot loses the location: keep it on the card.
+                if (r.kind === 'folder' && r.folder) e.loc = displayFileLoc(r.folder, r.path);
                 if (r.kind === 'folder' && r.folder && !(typeof lfIsVirtualFolderRef === 'function' ? lfIsVirtualFolderRef(r.folder) : r.folder === 'virtual')) {
                     if (typeof lfAuthorizeSourceRead !== 'function') throw new Error('Reading "' + r.path + '" is not permitted: the local_folder:read permission gate is unavailable here.');
                     await lfAuthorizeSourceRead(r.folder, r.path, options);
                     var fsn = await lfSnapshotFile(r.folder, r.path);
                     e.file_id = fsn.file_id; e.name = e.name || fsn.name; e.mime = fsn.mime; e.size = fsn.size; e.modified = fsn.lastModified;
+                    head = fsn.bytes;
                     if (thumbable(e) && fsn.bytes) blob = new Blob([fsn.bytes], { type: fsn.mime });
                 } else {
                 e.name = e.name || r.name; e.mime = r.mime; e.size = r.size;
                 if (r.lastModified) e.modified = r.lastModified;
+                if (displayFilePreviewType(e.name, e.mime) || displayFileUnknownType(e.name, e.mime)) {
+                    try {
+                        if (r.blob) head = new Uint8Array(await r.blob.slice(0, DISPLAY_PREVIEW_READ_BYTES).arrayBuffer());
+                        else if (r.kind === 'folder' && typeof lfStatFile === 'function') head = (await lfStatFile(r.folder, r.path, DISPLAY_PREVIEW_READ_BYTES)).head;
+                    } catch (x) {}
+                }
                 if (thumbable(e)) {
                     blob = r.blob || null;
                     if (!blob && r.kind === 'folder') { try { var full = await resolveFile(e.file_id); blob = full && full.blob; } catch (x) {} }
@@ -862,10 +1182,14 @@ async function resolveDisplayFiles(args, options) {
             } else {
                 return Object.assign(e, { error: 'path or file_id is required' });
             }
-            if (blob && /^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(e.mime || '') && typeof fileStoreThumbnail === 'function') {
-                var th = await fileStoreThumbnail(blob, e.mime, 96);
-                if (th && th.data_url) e.thumb = th.data_url;
+            if (blob && /^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(e.mime || '')) {
+                var th = await displayFileThumb(blob, thumbSpec);
+                if (th) { e.thumb = th.data_url; e.thumb_w = th.width; e.thumb_h = th.height; }
             }
+            if (!e.loc) delete e.loc;
+            if (head && displayFileUnknownType(e.name, e.mime) && displayFileIsText(head.subarray(0, DISPLAY_PREVIEW_READ_BYTES))) e.can_open = true;
+            // A failed preview never costs the card or its Download button.
+            try { var pv = displayFilePreviewFrom(head, e.name, e.mime); if (pv) e.preview = pv; } catch (x) {}
         } catch (err) {
             e.error = String((err && err.message) || err);
             delete e.file_id;

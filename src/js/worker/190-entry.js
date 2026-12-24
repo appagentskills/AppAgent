@@ -85,7 +85,7 @@ self._swBootReady = new Promise(function(resolve) { _swBootReadyResolve = resolv
     // for tools the user already granted in a chat (worker/025).
     var loadChatGrants = (typeof loadSessionPermissionsInWorker === 'function') ? loadSessionPermissionsInWorker() : Promise.resolve();
     // Assumed-context-window setting (core/030-config.js). The SW agent loop's
-    // appendContextNotice and the registry's saturation gauges read it via
+    // context notices and the registry's saturation gauges read it via
     // getAssumedContextTokens; without hydration the SW would always use the
     // 200k default even after the user changed the setting.
     var loadCtxWindow = (typeof loadAssumedContextTokens === 'function') ? loadAssumedContextTokens() : Promise.resolve();

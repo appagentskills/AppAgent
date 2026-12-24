@@ -32,6 +32,8 @@ var TOOL_DISPLAY_NAMES = {
     'set_tldr': N_('Set TLDR'),
     'set_links': N_('Set Links'),
     'set_caveat': N_('Set Caveat'),
+    'set_followups': N_('Set Follow-ups'),
+    'continue_in_new_chat': N_('Continue in a new chat'),
     'cached_content_outline': N_('Cached Outline'),
     'cached_content_search': N_('Cached Search'),
     'cached_content_read': N_('Cached Read'),
@@ -104,6 +106,15 @@ var TOOL_DISPLAY_NAMES = {
     'stop_sub_agent': N_('Stop Sub-Agent'),
     'sleep_self': N_('Sleep'),
     'agent_message': N_('Agent Message'),
+    'widget_eval': N_('Run Widget Code'),
+    'pin_widget': N_('Pin Widget'),
+    'split_view': N_('Split View'),
+    'local_folder': N_('Access Files'),
+    'run_js_file': N_('Run JS File'),
+    'run_tests': N_('Run Tests'),
+    'runtime_inspect': N_('Inspect Runtime'),
+    'chat_history': N_('Chat History'),
+    'start_chat': N_('Start Chat'),
     // Instance permission display names (CRUD presentation)
     'sn:read': N_('Read Records'),
     'sn:create': N_('Create Records'),
@@ -401,6 +412,7 @@ function getToolIcon(toolName) {
     if (toolName === 'set_tldr') return UI_ICONS.list;
     if (toolName === 'set_links') return UI_ICONS.externalLink;
     if (toolName === 'set_caveat') return UI_ICONS.alert;
+    if (toolName === 'set_followups') return UI_ICONS.list;
     if (toolName === 'cached_content_outline') return UI_ICONS.file;
     if (toolName === 'cached_content_search') return UI_ICONS.search;
     if (toolName === 'cached_content_read') return UI_ICONS.file;

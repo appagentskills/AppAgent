@@ -246,6 +246,21 @@ var TOOLS = [
     {
         type: 'function',
         function: {
+            name: 'set_followups',
+            description: 'Offer 1-4 short follow-up prompts under your final answer, shown as buttons; clicking one sends its text to you as the user\'s next message. Don\'t call it on your own — the after-response hook asks for it. If no useful next step exists, do not call it.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    followups: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'string' }, description: '1-4 distinct prompts, most useful first, each written in the user\'s voice as a complete message to you (max 80 chars; longer ones are dropped).' },
+                    status_message: { type: 'string', description: 'Short human-friendly description of this call, shown in the UI header.' }
+                },
+                required: ['followups']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
             name: 'cached_content_outline',
             description: 'View the structural outline of a large cached tool result (results over ~4k tokens are cached and replaced by an outline). Explore at different detail levels or focus on a path.',
             parameters: {
@@ -517,7 +532,7 @@ var TOOLS = [
                 type: 'object',
                 properties: {
                     id: { type: 'string', description: 'The file_id (from take_screenshot, read_attached_file, web_fetch with save_file, document, etc.).' },
-                    download: { type: 'boolean', description: 'Return only metadata and a download button for the user; you do not see the file.' },
+                    download: { type: 'boolean', description: 'Return only metadata and show the user the display "file" card with a Download button; you do not see the file.' },
                     attach: { type: 'boolean', description: 'Attach the file to the conversation so you can see/analyze it (images and PDFs).' },
                     thumbnail: { description: 'Images: true, a number, or {max: px} → return thumbnail {data_url (JPEG), width, height} (long edge <= max, default 512) instead of the full data.' },
                     status_message: { type: 'string', description: 'Short human-friendly description of this call, shown in the UI header.' }
@@ -676,7 +691,7 @@ var TOOLS = [
         type: 'function',
         function: {
             name: 'local_folder',
-            description: 'Read/write files in the user\'s connected folders: the built-in virtual folder "virtual" ("Agent Files", always read/write — your scratch space, and where the user uploads files for you) plus local folders the user connected as read-only ("read") or read/write ("readwrite"). Paths are relative to the folder root (".." is rejected); folder defaults to "virtual".\nActions: list (folders + access + permission), ls {path?, recursive?}, read {path, encoding?:"base64"}, grep {pattern, path?}, write {path, content | base64 | file_id | source:{folder,path}, append?}, mkdir {path}, delete {path, recursive?}, share {path} (Agent Files only: shows the user a Download button for an existing file), request {reason, access?, folder?} (asks the user to connect a new folder, or re-grant permission for folder).\nAgent Files is how you hand files to the user: a write there returns file_id + download_url and (direct calls) shows a Download button in chat; share:false skips the button, share:true adds it for js_eval/widget callers.\nread of a binary file (images, PDFs…) returns a file_id instead of content (encoding:"base64" also returns data_url). Use that file_id directly: servicenow_api attachment upload (attachment_file_id, or attachment_source:{folder,path}), web_fetch (body_file_id, or form:{file:{file_id}}), get_file {attach:true} to view it. write is refused on read-only folders.\ndata_url size limit: direct tool calls inline data_url only up to ~1 MB encoded; programmatic callers (executeTool from js_eval or an html_widget) get the full data_url up to ~48 MB encoded. Over the limit the result has data_url_omitted:true + data_url_limit_chars + note, and the file_id still carries the full bytes (get_file {id} returns them as a data URL to js_eval/widgets). max_bytes overrides the limit; thumbnail:{max:512} adds a small JPEG thumbnail {data_url,width,height} for images.',
+            description: 'Read/write files in the user\'s connected folders: the built-in virtual folder "virtual" ("Agent Files", always read/write — your scratch space, and where the user uploads files for you) plus local folders the user connected as read-only ("read") or read/write ("readwrite"). Paths are relative to the folder root (".." is rejected); folder defaults to "virtual".\nActions: list (folders + access + permission), ls {path?, recursive?}, read {path, encoding?:"base64"}, grep {pattern, path?}, write {path, content | base64 | file_id | source:{folder,path}, append?}, mkdir {path}, delete {path, recursive?}, share {path} (Agent Files only: shows the user a Download button for an existing file), request {reason, access?, folder?} (asks the user to connect a new folder, or re-grant permission for folder).\nAgent Files is how you hand files to the user: a write there returns file_id + download_url and (direct calls) shows the display "file" card with a Download button in chat, so do not add another card or widget for it; share:false skips the button, share:true adds it for js_eval/widget callers.\nread of a binary file (images, PDFs…) returns a file_id instead of content (encoding:"base64" also returns data_url). Use that file_id directly: servicenow_api attachment upload (attachment_file_id, or attachment_source:{folder,path}), web_fetch (body_file_id, or form:{file:{file_id}}), get_file {attach:true} to view it. write is refused on read-only folders.\ndata_url size limit: direct tool calls inline data_url only up to ~1 MB encoded; programmatic callers (executeTool from js_eval or an html_widget) get the full data_url up to ~48 MB encoded. Over the limit the result has data_url_omitted:true + data_url_limit_chars + note, and the file_id still carries the full bytes (get_file {id} returns them as a data URL to js_eval/widgets). max_bytes overrides the limit; thumbnail:{max:512} adds a small JPEG thumbnail {data_url,width,height} for images.',
             parameters: {
                 type: 'object',
                 properties: {
@@ -697,6 +712,7 @@ var TOOLS = [
                     source: { type: 'object', description: 'write: copy from another folder file {folder, path}.' },
                     append: { type: 'boolean', description: 'write: append instead of overwrite.' },
                     share: { type: 'boolean', description: 'write (Agent Files): Download button in chat. Default on for direct calls, off for js_eval/widget callers; false = link fields only.' },
+                    flag: { type: 'boolean', description: 'write (Agent Files): true marks the file for the user\'s attention until they open it (max 30 days). Only for files the user should look at, never scratch or intermediate files. Default false.' },
                     access: { type: 'string', enum: ['read', 'readwrite'], description: 'request: access to suggest for the new folder (user can change it).' },
                     label: { type: 'string', description: 'request: suggested label for the new folder.' },
                     reason: { type: 'string', description: 'request: why you need the folder (shown to the user).' },
@@ -1152,12 +1168,12 @@ var TOOLS = [
         type: 'function',
         function: {
             name: 'chat_history',
-            description: 'Read-only access to the user\'s past chat transcripts stored by this extension (use it when the user asks about previous chats, earlier messages, or what they typed before). Requires user approval by default (permission "ask", changeable in Settings). Reads only the chats store (+ chat_payloads to resolve offloaded payload stubs) in readonly transactions — never writes, never other stores. Results are safe-serialized (4KB per string, 64KB total).\nActions:\n- list {since, until, limit}: chats newest first (by updatedAt/createdAt) → {id, title, createdAt, updatedAt, message_count, is_sub_agent, parent_chat_id}; limit default 20, max 200.\n- search {pattern, flags, chat_id, path, since, limit}: regex over string fields of chat records → matches {chat_id, title, path, excerpt ±60 chars}; flags default \'i\'; limit default 20, max 100; with chat_id also scans that chat\'s offloaded text payloads (cached tool results).\n- get {chat_id, path | from, to}: one chat — a messages slice [from, to) (default 0..20, max 50 messages; negative from counts from the end) or a dot/bracket path inside the record (e.g. "messages[3].content"); offloaded payload stubs get a _payload {id, present, chars, text?} annotation (binary payloads are never inlined).',
+            description: 'Read-only access to the user\'s past chat transcripts stored by this extension (use it when the user asks about previous chats, earlier messages, or what they typed before). This chat\'s own history needs no approval: get or search with chat_id "current" (this chat) or the id of a chat it was continued from/to (get {chat_id: "current", path: "continuedFrom"} returns the previous one). Everything else (other chats, list, search without chat_id) requires user approval by default (permission "ask", changeable in Settings). Reads only the chats store (+ chat_payloads to resolve offloaded payload stubs) in readonly transactions — never writes, never other stores. Results are safe-serialized (4KB per string, 64KB total).\nActions:\n- list {since, until, limit}: chats newest first (by updatedAt/createdAt) → {id, title, createdAt, updatedAt, message_count, is_sub_agent, parent_chat_id}; limit default 20, max 200.\n- search {pattern, flags, chat_id, path, since, limit}: regex over string fields of chat records → matches {chat_id, title, path, excerpt ±60 chars}; flags default \'i\'; limit default 20, max 100; with chat_id also scans that chat\'s offloaded text payloads (cached tool results).\n- get {chat_id, path | from, to}: one chat — a messages slice [from, to) (default 0..20, max 50 messages; negative from counts from the end) or a dot/bracket path inside the record (e.g. "messages[3].content"); offloaded payload stubs get a _payload {id, present, chars, text?} annotation (binary payloads are never inlined).',
             parameters: {
                 type: 'object',
                 properties: {
                     action: { type: 'string', enum: ['list', 'search', 'get'], description: 'list (default) | search | get.' },
-                    chat_id: { type: 'string', description: 'get: required chat id. search: restrict to one chat.' },
+                    chat_id: { type: 'string', description: 'get: required chat id. search: restrict to one chat. "current" = the calling chat.' },
                     pattern: { type: 'string', description: 'search: required regex source.' },
                     flags: { type: 'string', description: 'search: regex flags (default \'i\'; g/y are ignored).' },
                     path: { type: 'string', description: 'get: dot/bracket path inside the chat record, e.g. "messages[2].content". search: only scan this sub-path of each record.' },
@@ -1234,6 +1250,7 @@ var HEADLESS_TOOLS = {
     set_tldr: true,
     set_links: true,
     set_caveat: true,
+    set_followups: true,
     cached_content_outline: true,
     cached_content_search: true,
     cached_content_read: true,
@@ -1337,6 +1354,7 @@ var TOOL_SHORT_DESCRIPTIONS = {
     set_tldr: 'Set the TL;DR summary card for the final answer; requested by the after-response hook.',
     set_links: 'Provide relevant links for the answer card; requested by the after-response hook.',
     set_caveat: 'Flag one must-read caveat about the final answer; requested by the after-response hook.',
+    set_followups: 'Offer 1-4 follow-up prompts as buttons under the final answer; requested by the after-response hook.',
     cached_content_outline: 'View the structural outline of a large cached tool result.',
     cached_content_search: 'Regex-search inside a large cached tool result.',
     cached_content_read: 'Read a specific path or line range of a large cached tool result.',
@@ -1376,7 +1394,7 @@ var TOOL_SHORT_DESCRIPTIONS = {
     eval_runner: 'Sandboxed grader for the ServiceNow eval skill lifecycle (init, setup, verify, teardown).',
     github_setup: 'Open the GitHub setup popup to connect an account or clone a repo.',
     runtime_inspect: 'Dev-mode only: introspect and drive the AppAgent extension runtime — page state, service worker, and IndexedDB incl. past chat transcripts.',
-    chat_history: 'Read-only search/list/read of past chat transcripts (asks for approval by default).',
+    chat_history: 'Read-only search/list/read of past chat transcripts (this chat\'s own history via chat_id "current" needs no approval; other chats ask by default).',
     get_tool_schema: 'Fetch full JSON schemas for catalog tools before calling one whose parameters you do not know.'
 };
 for (var _ti = 0; _ti < TOOLS.length; _ti++) {

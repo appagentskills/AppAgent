@@ -39,8 +39,8 @@ describe('#6a boot placeholder sweep (app/030-agent-loop.js)', function() {
                     { id: 't1', type: 'function', function: { name: 'js_eval', arguments: '{}' } },
                     { id: 't2', type: 'function', function: { name: 'workspace', arguments: '{}' } }
                 ] },
-                { role: 'tool', tool_call_id: 't1', name: 'js_eval', content: '[Tool call pending — agent runtime restarted before result]', _placeholder: true },
-                { role: 'tool', tool_call_id: 't2', name: 'workspace', content: '[Tool call pending — agent runtime restarted before result]', _placeholder: true }
+                { role: 'tool', tool_call_id: 't1', name: 'js_eval', content: '[Tool call pending — no result was recorded]', _placeholder: true },
+                { role: 'tool', tool_call_id: 't2', name: 'workspace', content: '[Tool call pending — no result was recorded]', _placeholder: true }
             ]
         };
         Object.assign(chat, extra || {});

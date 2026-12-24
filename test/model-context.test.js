@@ -53,7 +53,7 @@ describe('model context modal', function() {
             return tx;
         }});
         const getProviderById = () => committed ? provider : editingProvider;
-        const updateContextIndicator = ()=>{};
+        const updateContextIndicator = ()=>{}, changeProvider = ()=>{};
         const showSnackbar = ()=>{ notified = true; }, t = s=>s, console = {error:()=>{}};
         await eval('(async()=>{' + persist + keys + init + bind + 'if(initialLimit !== (add ? null : 3000)) throw Error("prefill");' + save + '})()');
         if (label === 'conflict') {

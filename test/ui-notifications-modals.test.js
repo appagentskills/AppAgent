@@ -82,6 +82,10 @@ async function setup(extra) {
         selectChat: rec(), setToolPermissionByKey: rec(), startClaudeOAuthLogin: rec(), startChatGPTOAuthLogin: rec(),
         chatPendingImages: {}, chatPendingTexts: {}
     }, extra || {});
+    // Earlier files in the shard can leave a ui/220 document click listener behind;
+    // a later click with no card mounted then makes getApprovalCardEl() create one on
+    // <body>, outside any mount. It would win getElementById over the card under test.
+    document.querySelectorAll('#approval-card').forEach(function(el) { el.remove(); });
     var dom = await mountShell();
     // 230-modals registers an anonymous document keydown (Enter) listener at load;
     // record document listeners added while loading so teardown can detach them

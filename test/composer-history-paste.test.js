@@ -368,7 +368,7 @@ describe('composer history recall + large paste / draft size', function() {
     test('8 + nits: wiring in 240/body/030/CSS and #1220 nits', async function() {
         var layout = await loadFile('src/js/ui/240-layout.js');
         assert.ok(/syncSendButton\(\);\s*\n\s*\/\/[^\n]*\n\s*if \(typeof composerSyncDraftSize === 'function'\) composerSyncDraftSize\(textarea\);/.test(layout));
-        assert.ok(layout.indexOf("incl. ~{draft} in draft") > 0);
+        assert.ok(layout.indexOf("With draft: ~{percent}% ({tokens} tokens)") > 0);
         assert.ok(layout.indexOf('if (_composerObserved) _composerObserved.delete(el);') > 0);
         var body = await loadFile('src/html/body.html');
         assert.ok(body.indexOf('id="message-draft-hint"') > 0);

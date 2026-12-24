@@ -51,9 +51,77 @@ var _pendingRunAgents = {};
 var _busHelloSafetyTimer = null;
 var BUS_HELLO_SAFETY_MS = 15000;
 
+// LOST-SEND: rows of a send whose run-agent has not been posted yet, by chatId.
+// Until the post they exist only in the page's chat copy, which any adopt on
+// reconnect replaces. Set by runAgent, re-appended by adoptChatRow, dropped once
+// posted. Outlives a settled entry, so a timed-out send stays in the chat.
+var _unsentSends = {};
+var _UNSENT_ROLES = { user: 1, context: 1, pdf: 1, file: 1, screenshot: 1 };
+
+// Index of each captured row in msgs, or -1. Smart Document rows have no id of
+// their own (the same doc can be referenced twice), so they only match after
+// their user row.
+function _locateUnsentRows(msgs, rows) {
+    var owner = -1;
+    function find(from, test) {
+        for (var i = from; i < msgs.length; i++) { if (msgs[i] && test(msgs[i])) return i; }
+        return -1;
+    }
+    return rows.map(function(r) {
+        if (r.role === 'user') return (owner = find(0, function(m) { return m.role === 'user' && m.sendId === r.sendId; }));
+        if (r.file_id) return find(0, function(m) { return m.role === r.role && m.file_id === r.file_id; });
+        return owner < 0 ? -1 : find(owner, function(m) {
+            return m.role === 'context' && m.attachment && m.attachment.sdocId === r.attachment.sdocId;
+        });
+    });
+}
+
+// Capture the trailing block of user input, from its first sendId row on.
+function _captureUnsentSend(chatId) {
+    var msgs = chats[chatId] && chats[chatId].messages;
+    if (!Array.isArray(msgs)) return;
+    var start = -1;
+    for (var i = msgs.length - 1; i >= 0 && msgs[i] && _UNSENT_ROLES[msgs[i].role]; i--) {
+        if (msgs[i].role === 'user' && msgs[i].sendId) start = i;
+    }
+    if (start < 0) return; // nothing new: keep what an earlier timed-out send left
+    var rows = msgs.slice(start).filter(function(m) {
+        return m.role === 'user' ? !!m.sendId : !!(m.file_id || (m.attachment && m.attachment.sdocId));
+    });
+    var old = _unsentSends[chatId] || [];
+    var at = _locateUnsentRows(msgs, old);
+    _unsentSends[chatId] = old.filter(function(r, k) { return at[k] >= 0 && at[k] < start; }).concat(rows);
+}
+
+// Re-append the unsent rows missing from `row`. `prev` is the page copy being
+// replaced: a row the user edited or removed there follows that copy.
+function _restoreUnsentSend(chatId, row, prev) {
+    var rows = _unsentSends[chatId];
+    if (!rows || !row || !Array.isArray(row.messages)) return;
+    // _viaSkeleton: the page copy was replaced by a messages-evicted skeleton, so
+    // a row missing from the hydrated copy was not removed by the user.
+    if (rows._viaSkeleton) delete rows._viaSkeleton;
+    else if (prev && Array.isArray(prev.messages)) {
+        rows = _locateUnsentRows(prev.messages, rows).filter(function(i) { return i >= 0; })
+            .map(function(i) { return prev.messages[i]; });
+        if (!rows.length) { delete _unsentSends[chatId]; return; }
+        _unsentSends[chatId] = rows;
+    }
+    var at = _locateUnsentRows(row.messages, rows);
+    rows.forEach(function(r, k) {
+        if (at[k] >= 0) return;
+        row.messages.push(r);
+        if (r.file_id && typeof registerFile === 'function') {
+            try { registerFile(r.file_id, { type: 'chat', chatId: chatId, msgIndex: row.messages.length - 1 }); } catch (e) {}
+        }
+    });
+}
+
 function _settleAllPendingRunAgents() {
     Object.keys(_pendingRunAgents).forEach(function(cid) {
         var pr = _pendingRunAgents[cid];
+        // LOST-SEND: a user send still waiting for a port has its own deadline.
+        if (pr && pr._posted === false && _unsentSends[cid]) return;
         delete _pendingRunAgents[cid];
         if (pr && pr.resolve) { try { pr.resolve(); } catch (e) {} }
     });
@@ -72,6 +140,13 @@ function _holdChatControls(chatId) { if (chatId) _chatControlsHeld[chatId] = tru
 function _repaintDisplayedChatControls() {
     if (typeof syncChatControlsUI !== 'function') return;
     try { syncChatControlsUI(typeof currentChatId !== 'undefined' ? currentChatId : null); } catch (e) {}
+}
+// Progress card of the displayed chat, once its running state is settled. Not part
+// of the repaint above: that also runs on disconnect, where the state is unknown.
+function _refreshSettledProgressCard() {
+    if (typeof refreshProgressCard !== 'function' || typeof currentChatId === 'undefined' || !currentChatId) return;
+    if (isChatControlsHeld(currentChatId)) return;
+    try { refreshProgressCard(currentChatId); } catch (e) {}
 }
 function _releaseChatControlsHold(chatId, noRepaint) {
     if (!chatId || _chatControlsHeld[chatId] !== true) return false;
@@ -172,6 +247,7 @@ function _armHelloGraceReconcile(orphans, cleanups, holds) {
             // settle the exact entry captured at hello time.
             var cur = _pendingRunAgents[cid];
             if (!cur || cur !== st.orphans[cid]) return;
+            if (cur._posted === false) return; // LOST-SEND: runAgent's own retry chain ends it
             delete _pendingRunAgents[cid];
             if (cur.resolve) { try { cur.resolve(); } catch (e) {} }
             // DRLM-B3: if this orphaned run belonged to a background ACTION
@@ -189,7 +265,7 @@ function _armHelloGraceReconcile(orphans, cleanups, holds) {
             if (runningChatIds[cid]) return;
             _cleanupStaleForegroundRun(cid);
         });
-        if (_holdsReleased) _repaintDisplayedChatControls();
+        if (_holdsReleased) { _repaintDisplayedChatControls(); _refreshSettledProgressCard(); }
     }
     _helloGraceTimer = setTimeout(_helloGraceFire, HELLO_SETTLE_GRACE_MS);
 }
@@ -399,7 +475,7 @@ function _openAgentBus() {
             _busHelloSafetyTimer = null;
             // CHAT-CONTROLS HOLD: the SW never came back — end every hold (and
             // repaint) BEFORE the foreground cleanup below re-derives.
-            _releaseAllChatControlsHolds();
+            if (_releaseAllChatControlsHolds()) _refreshSettledProgressCard();
             // DRLM-B2: the SW never came back — no hello, no runFinished. Clear
             // the stale foreground streaming UI (same cleanup the hello
             // reconcile performs) before settling, or the pause button /
@@ -421,6 +497,7 @@ function _openAgentBus() {
             var _settledCids = [];
             try { _settledCids = Object.keys(_pendingRunAgents); } catch (e) {}
             _settleAllPendingRunAgents();
+            _settledCids = _settledCids.filter(function(cid) { return !_pendingRunAgents[cid]; });
             if (typeof _syncKeepAwakeRuns === 'function') _syncKeepAwakeRuns();
             _settledCids.forEach(function(cid) {
                 try {
@@ -792,19 +869,24 @@ function adoptChatRow(row, opts) {
             row._msgCount = (prev && prev !== row) ? _cnt(prev) : 0;
         }
     }
+    // LOST-SEND: keep a message whose run-agent is not posted yet.
+    var _unsent = !opts.map && !opts.force && typeof _unsentSends !== 'undefined' && !!_unsentSends[id];
+    if (_unsent && _stillSkel) _unsentSends[id]._viaSkeleton = true;
+    else if (_unsent && prev !== row) _restoreUnsentSend(id, row, prev);
     if (opts.map) { opts.map[id] = row; } else { chats[id] = row; }
     // Live skeleton: hydrate the current chat (or one holding stashed
     // pending rows), then flush the stash and repaint. Never at boot.
     if (_stillSkel && !opts.map && typeof ensureChatPayloads === 'function') {
         var _isCur = (typeof currentChatId !== 'undefined' && currentChatId === id);
         var _hasStash = (typeof _skeletonPendingRows !== 'undefined' && _skeletonPendingRows && _skeletonPendingRows[id]);
-        if (_isCur || _hasStash) {
+        if (_isCur || _hasStash || _unsent) {
             Promise.resolve(ensureChatPayloads(id)).then(function() {
                 var live = chats[id];
                 var _ks = (typeof _skeletonPendingRows !== 'undefined' && _skeletonPendingRows) ? _skeletonPendingRows : null;
                 if (!live) { if (_ks) delete _ks[id]; return; }
                 if (!Array.isArray(live.messages)) return;
                 if (_ks && _ks[id]) _mergePagePendingRows({}, live, id);
+                if (_unsent) _restoreUnsentSend(id, live, live);
                 if (typeof currentChatId !== 'undefined' && currentChatId === id && typeof renderMessages === 'function') renderMessages();
             }, function() {});
         }
@@ -1007,7 +1089,12 @@ function _handleAgentBusMessage(msg) {
             }
             if ((msg.eventType === 'runFinished' || msg.eventType === 'runCrashed') &&
                 msg.detail && msg.detail.chatId) {
-                delete runningChatIds[msg.detail.chatId];
+                // LOST-SEND: this ends the PREVIOUS run. A run-agent still waiting
+                // to be posted keeps the chat running (036 then paints Pause, not
+                // Retry) and its entry is not settled below.
+                var _prTerm = _pendingRunAgents[msg.detail.chatId];
+                if (_prTerm && _prTerm._posted === false) runningChatIds[msg.detail.chatId] = true;
+                else delete runningChatIds[msg.detail.chatId];
                 _releaseChatControlsHold(msg.detail.chatId);
                 // SWM14-F5 cleanup: prune the per-chat pause/interrupt latest-wins token
                 // maps on terminal run end so they don't grow unbounded across many chats.
@@ -1059,7 +1146,7 @@ function _handleAgentBusMessage(msg) {
             // port).
             if ((msg.eventType === 'runFinished' || msg.eventType === 'runCrashed') && msg.detail && msg.detail.chatId) {
                 var pr = _pendingRunAgents[msg.detail.chatId];
-                if (pr) {
+                if (pr && pr._posted !== false) {
                     delete _pendingRunAgents[msg.detail.chatId];
                     try { pr.resolve(); } catch (e) {}
                 }
@@ -1158,6 +1245,7 @@ function _handleAgentBusMessage(msg) {
                 // CHAT-CONTROLS (RC1): repaint the displayed chat against the
                 // reconciled running set (a chat selected before this hello).
                 _repaintDisplayedChatControls();
+                _refreshSettledProgressCard();
                 if (typeof _syncKeepAwakeRuns === 'function') _syncKeepAwakeRuns();
                 if (typeof renderChatList === 'function') renderChatList();
                 // Reopening the panel while a background chat runs must also
@@ -1866,7 +1954,8 @@ function _watchJoinedRun(chatId, entry) {
     _queryRunningOnSW(chatId).then(function(running) {
         if (_pendingRunAgents[chatId] !== entry) return; // settled or replaced
         if (!runningChatIds[chatId]) return;
-        if (running === false) {
+        // LOST-SEND: a send that reused this entry and is not posted yet is not over.
+        if (running === false && entry._posted !== false) {
             delete _pendingRunAgents[chatId];
             delete runningChatIds[chatId];
             if (typeof _syncKeepAwakeRuns === 'function') _syncKeepAwakeRuns();
@@ -1963,6 +2052,9 @@ async function runAgent(overrideChatId) {
     //     cancels the earlier chain's timer instead of stacking a new one.
     if (_pendingEntry._retryTimer) { try { clearTimeout(_pendingEntry._retryTimer); } catch (e) {} }
     _pendingEntry._retryTimer = null;
+    // LOST-SEND: reset on a reused entry too; true only once the post went out.
+    _pendingEntry._posted = false;
+    _captureUnsentSend(chatId);
     var _attemptStartedAt = Date.now();
     var attempt = function() {
         _pendingEntry._retryTimer = null;
@@ -1972,16 +2064,23 @@ async function runAgent(overrideChatId) {
             // keeps failing, or a dead SW with no onDisconnect-armed safety
             // timer). Settle the entry ourselves so the caller's await and the
             // local running pill don't hang forever — the run was never posted.
+            // LOST-SEND: _unsentSends is kept, so the message stays in the chat
+            // across the next adopt and Continue sends it.
             delete _pendingRunAgents[chatId];
             delete runningChatIds[chatId];
             if (typeof _syncKeepAwakeRuns === 'function') _syncKeepAwakeRuns();
+            _repaintDisplayedChatControls();
             try { _pendingEntry.resolve(); } catch (e) {}
             return;
         }
-        if (!_agentBusPort) {
+        // LOST-SEND: a skeleton cannot carry the unsent rows; adoptChatRow is
+        // hydrating it.
+        var _skel = _unsentSends[chatId] && chats[chatId] && !Array.isArray(chats[chatId].messages);
+        if (!_agentBusPort || _skel) {
             _pendingEntry._retryTimer = setTimeout(attempt, 50);
             return;
         }
+        _restoreUnsentSend(chatId, chats[chatId], chats[chatId]); // just hydrated
         try {
             _agentBusPort.postMessage({
                 type: 'run-agent',
@@ -1993,6 +2092,8 @@ async function runAgent(overrideChatId) {
                 // the same model the user has selected.
                 currentProvider: (typeof currentProvider !== 'undefined') ? currentProvider : ''
             });
+            _pendingEntry._posted = true;
+            delete _unsentSends[chatId];
         } catch (e) {
             // Port died between check and post — retry.
             _pendingEntry._retryTimer = setTimeout(attempt, 50);
@@ -2459,6 +2560,7 @@ function _pruneChatPauseTokens(chatId) {
     delete _pauseToggleDesired[chatId];
     delete _interruptGen[chatId];
     delete _interruptDesired[chatId];
+    delete _unsentSends[chatId];
 }
 
 // Open the port now. We don't wait for Platform.ready because the

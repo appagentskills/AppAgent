@@ -12,6 +12,9 @@
 //     GLOBAL_WRITE_KEYS + GLOBAL_ASK_DEFAULT_KEYS (core/070-permissions.js),
 //     so getGlobalDefaultPermission returns 'ask' and the standard gate in
 //     _executeToolInner (requestProgrammaticToolApproval) prompts.
+//     Exception: get/search on the calling chat or its continuation lineage
+//     runs without a prompt (core/070 isOwnChatHistoryRead). chat_id
+//     "current" is resolved by the dispatcher before this file runs.
 //
 // Headless: this file is in WORKER_SHARED_FILES (build/build.js +
 // skills/extension-dev/build.js) and only needs openDatabase()

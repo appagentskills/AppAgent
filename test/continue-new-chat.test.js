@@ -5,6 +5,7 @@
 // Real function texts cut from source, run against fake DOM/env.
 // Run: run_tests { files: ['test/continue-new-chat.test.js'] }
 var EX = await runFile('test/extract.js', { i18n: false });
+var contextSrc = cnCut(await loadFile('src/js/core/030-config.js'), ['committedContextUsage']) + '\n';
 function cnCut(src, names) {
     var mask = EX.codeMask(src);
     return names.map(function(n) {
@@ -50,7 +51,7 @@ async function cnIndicator(inputTokens) {
         getAssumedContextTokens: function() { return 200000; },
         composerDraftTokens: function() { return 0; }
     };
-    var fn = new Function('env', 'with (env) {\n' + i18n + '\n' + m[0] + '\n' + cnCut(src, ['updateContextIndicator']) + '\nreturn updateContextIndicator;\n}')(env);
+    var fn = new Function('env', 'with (env) {\n' + i18n + '\n' + m[0] + '\n' + contextSrc + cnCut(src, ['updateContextIndicator']) + '\nreturn updateContextIndicator;\n}')(env);
     fn();
     return els;
 }
@@ -243,13 +244,17 @@ describe('continue in a new chat', function() {
         assert.strictEqual(out.indexOf('paths:'), -1, 'only single-path chat_history calls');
     }, { tags: ['unit'] });
 
-    test('summary prompt: single continue_in_new_chat call, analysis block, latest request verbatim', async function() {
+    test('summary prompt: single direct continue_in_new_chat call, no analysis block, latest request verbatim', async function() {
         var h = await cnHandoff();
         var p = h.HANDOFF_SUMMARY_PROMPT;
         // #1391: the handoff is ONE continue_in_new_chat {title, summary} call, not text.
         assert.match(p, /Your ONLY action is ONE call to the `continue_in_new_chat` tool with two arguments, `title` and `summary`\. Do NOT call any other tool/);
         assert.match(p, /Never write the summary as plain text/);
-        assert.match(p, /<analysis> block \(it will be discarded\)/);
+        assert.strictEqual(/<\/?analysis|scratchpad|step by step/i.test(p), false, 'no written analysis requested');
+        assert.match(p, /Respond with the tool call directly, with no text before it: call `continue_in_new_chat` exactly once/);
+        assert.match(p, /Go through the conversation in order, from start to end\. The summary must cover each user request and correction, what was done, what was verified, what failed/);
+        assert.match(p, /earlier handoff summary, carry over its still-relevant parts and its previous chat id/);
+        assert.match(p, /After the tool call, reply with at most one short sentence/);
         assert.match(p, /call `continue_in_new_chat` exactly once\. Its `summary` argument is the handoff summary/);
         assert.match(p, /Its `title` argument is a short title for the new chat \(at most 60 characters\)/);
         assert.match(p, /quote the most recent instruction\(s\) VERBATIM/);
